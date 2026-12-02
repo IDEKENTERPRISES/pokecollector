@@ -349,7 +349,7 @@ On disk (`CARD_MATCH_DIR`, default `/app/data/card-match`; mounted in `docker-co
 | `SCAN_MATCHER_ONLY` | off | default for the admin switch "Matcher only (no AI)" (below): no scanner provider is ever contacted |
 | `SCAN_PICTURE_FIRST_TIMEOUT_SECONDS` | `5` (0.5–30) | longest a scan waits for the matcher before the old path takes over |
 | `SCAN_TRACE_READONLY_DIRS` | unset | **nonprod only**: extra folders of scan diagnostics that Scanner lab reads and never writes, as `label=path` entries (`prod=/app/data/scan-traces-prod`); see "Prod's scans in nonprod's Scanner lab" below |
-| `SCAN_MATCHER_INDEX_AFTER_SYNC` | off | after `schedule_after_sync` (card sync → picture warm-up), add the new pictures to the index; nonprod sets it |
+| `SCAN_MATCHER_INDEX_AFTER_SYNC` | off (prod's compose file: **on**, `${SCAN_MATCHER_INDEX_AFTER_SYNC:-1}`; set it to `0` in Portainer to turn it off) | after `schedule_after_sync` (card sync → picture warm-up), add the new pictures to the indexes in use ("After a card sync" below); nonprod sets it to 1 |
 | `CARD_MATCH_SIM_MIN_WITH_RULES`, `CARD_MATCH_SIM_MIN_PICTURE_ONLY`, `CARD_MATCH_LEAD_MIN_PICTURE_ONLY` | 0.55 / 0.80 / 0.06 | decision thresholds |
 | `CARD_MATCH_SIM_MIN_NAME_PICTURE`, `CARD_MATCH_LEAD_MIN_NAME_PICTURE` | 0.80 / 0.03 | picture-only decision when the printed name agrees too |
 
@@ -369,7 +369,7 @@ Nonprod stays the place where option sets are measured and compared. Prod runs o
     2. Settings › Data & sync › Scanner lab › Custom picture models › **Upload** `dinov2-small-cards-2026-11-18.onnx` (from `O:/Libraries/Documents/Projects/Claude/pokecollector-train/out/`). It is registered as `custom-f718bb84`.
     3. Wait for the two index builds (whole card, then artwork) to finish; both show every English card.
     4. Check: "Matching options in use" ends with `custom + calibrated`; "Picture model running on" shows `custom-f718bb84` on the GPU; the model's calibration table says "Calibration pinned from the environment".
-- `SCAN_MATCHER_INDEX_AFTER_SYNC` and `SCAN_PICTURE_FIRST` are passed through from the stack's environment and are empty (off) unless set there.
+- `SCAN_PICTURE_FIRST` is passed through from the stack's environment and is empty (off) unless set there. `SCAN_MATCHER_INDEX_AFTER_SYNC` is on unless the stack sets it to `0` ("After a card sync" below).
 - Nothing changes for a scan until an admin does both of these, in this order:
   1. Settings › Data & sync › Scanner lab: **Update index**, then **Update artwork only (DINOv2-small) index**, and wait until both show every English card. With the artwork index missing, `variants.usable` drops `art`, and that weaker set made 3 wrong decisions on the same photos instead of 1.
   2. Settings › Scanner › **Picture match first**, on. Off again takes effect on the next scan.
@@ -379,6 +379,21 @@ Nonprod stays the place where option sets are measured and compared. Prod runs o
   - Who can switch it off or delete: a trainer who is not an admin cannot (the switch shows on and locked; the API answers 403). Admins keep the switch and **Delete data** for their own account, and can delete one trainer's data in Settings › Users (eraser icon; recorded in the audit log as `scan_diagnostics.deleted`). A leftover revocation marker (only ever written when an account is deleted) is cleared the first time a required trainer scans.
   - How long: a daily job (04:10) deletes diagnostics older than `SCAN_TRACE_KEEP_DAYS` days (365 = 12 months), including the matcher records and flat cards, and logs only how many scans it removed. `0` keeps everything; in the Portainer file an empty value falls back to 365.
   - The three variables: `SCAN_TRACE_DIR` (where), `SCAN_TRACE_REQUIRED` (`1` = always on for non-admins; `0` in the stack's environment returns prod to opt-in) and `SCAN_TRACE_KEEP_DAYS`. Prod does not set `SCAN_TRACE_DEFAULT_ON` or `SCAN_MATCHER_SHADOW`; the matcher is not run an extra time, its record is stored from the run that already happened.
+
+### After a card sync
+
+A new set is only found by picture once its pictures are in the indexes the matcher reads. Where `SCAN_MATCHER_INDEX_AFTER_SYNC` is on (nonprod, and prod unless set to `0`), `jobs.index_after_warmup` does this after every card sync (`services/card_picture_packs.schedule_after_sync`): it waits for the picture warm-up, then updates indexes **one job after another** (`jobs.update_after_sync`):
+
+1. When the options in use contain `custom` and the selected custom model is uploaded: its **whole-card** index, then its **artwork** index.
+2. The default model's (DINOv2-small) **whole-card** index, then its **artwork** index (Compare rows and the fallback still read them).
+
+Without `custom` in the options, or with the custom model not uploaded, only step 2 runs (no error). The updates are incremental: only pictures with no vector yet are embedded (`index.build_index`), at low priority, with the same thread cap as every job. A job already running (a button, the autorun) is waited for, step by step. A failed step is logged and recorded and the next still runs. When a custom index was updated, `warmup.promote_picture_model()` keeps the GPU share with the model in use.
+
+**Time.** From the build timings above (about 17 minutes for 19,600 pictures, so roughly 50 ms a picture, plus model loading), adding about 100 new cards takes about 5 seconds per index, so well under a minute for all four.
+
+**What triggers a sync.** The scheduler's full card sync (every `full_sync_interval_days`, `services/scheduler.py`), and the admin's manual sync (`POST /api/sync`, Settings › Data & sync). Both end in `schedule_after_sync`. To test on nonprod: run the sync from Settings › Data & sync, wait for the picture warm-up, and read the line "Updated after the last card sync" in Scanner lab (it stays in `after-sync.json` in the card-match data folder). With no new cards it shows "+0 pictures". While the four updates run, Scanner lab shows the "index" job as running.
+
+**Scanner lab (admin only)** shows one line, for example "Updated after the last card sync: 20 Nov 03:10 · +42 pictures (custom whole + art, default whole + art)", with "failed: …" when a step failed. `GET /api/card-match/status` has it as `last_after_sync` (`at`, `steps` with `index`, `added` and `error`, `added`, `error`).
 
 ### Prod's scans in nonprod's Scanner lab
 

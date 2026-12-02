@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
-import { AutorunPanel, CompareTable, deviceText, WrongList, HowConfirmedView, OcrCheckView, PictureFirstView, Report, ShadowView, SourceGroups, TraceSources } from './ScannerLabSection'
+import { afterSyncText, AutorunPanel, CompareTable, deviceText, WrongList, HowConfirmedView, OcrCheckView, PictureFirstView, Report, ShadowView, SourceGroups, TraceSources } from './ScannerLabSection'
 import { CorrectedNote, CorrectionBarView, CorrectionsProvider, DecidedWrong, MissesView, StripRow, correctionQuestion } from './ScannerLabMisses'
 
 const report = {
@@ -680,5 +680,25 @@ describe('AutorunPanel', () => {
     const rows = [{ label: 'names', status: 'ok', n: 10, decided: 50, decided_wrong: 0, reference: false, why: 'changed' }]
     const html = renderToStaticMarkup(<CompareTable report={{ rows, not_run: [], previous_rows: [], created_at: '2026-11-19T22:00:00+00:00' }} title="t" order={['names']} />)
     expect(html).toContain('ran: changed')
+  })
+})
+
+describe('Updated after the last card sync', () => {
+  it('says what was updated and how many pictures were added', () => {
+    const text = afterSyncText({
+      at: '2026-11-20T03:10:00+00:00', added: 42, error: null,
+      steps: [
+        { index: 'custom-f718bb84', added: 10, error: null }, { index: 'custom-f718bb84-art', added: 10, error: null },
+        { index: 'dinov2-small', added: 11, error: null }, { index: 'dinov2-small-art', added: 11, error: null },
+      ],
+    })
+    expect(text).toContain('Updated after the last card sync: ')
+    expect(text).toContain('+42 pictures (custom whole + art, default whole + art)')
+  })
+
+  it('shows a failed step and nothing before the first update', () => {
+    const text = afterSyncText({ at: '2026-11-20T03:10:00+00:00', added: 0, error: 'x', steps: [{ index: 'dinov2-small', added: 0, error: 'disk full' }] })
+    expect(text).toContain('failed: default whole')
+    expect(afterSyncText(null)).toBeNull()
   })
 })
