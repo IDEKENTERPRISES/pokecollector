@@ -71,6 +71,7 @@ def card_match_status(db: Session = Depends(get_db), current_user: User = Depend
         "autorun": config.autorun_enabled(),
         "autorun_info": autorun_module.info(db),
         "index_after_sync": config.index_after_sync_enabled(),
+        "last_after_sync": jobs_module.read_after_sync(),
         "english_total": _english_picture_total(db),
         "index": index_module.index_status(DEFAULT_MODEL),
         "extra_indexes": {

@@ -239,8 +239,91 @@ AUTORUN_WARMUP_WAIT_SECONDS = 4 * 3600  # how long the autorun waits for the pic
 
 # ── After a card sync (the nonprod autorun is in autorun.py) ─────────────────
 
+AFTER_SYNC_FILE = "after-sync.json"
+AFTER_SYNC_TURN_SECONDS = 6 * 3600  # how long one step waits for a manual job to finish before it gives up
+AFTER_SYNC_POLL_SECONDS = 10
+
+
+def after_sync_path(data_dir: Path | None = None) -> Path:
+    return (data_dir or config.data_dir()) / AFTER_SYNC_FILE
+
+
+def read_after_sync(data_dir: Path | None = None) -> dict | None:
+    """The record of the last automatic index update after a card sync (Scanner lab shows it), or None."""
+    try:
+        value = json.loads(after_sync_path(data_dir).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _write_after_sync(record: dict, data_dir: Path | None = None) -> None:
+    path = after_sync_path(data_dir)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_name(f".{path.name}.tmp")
+        temp.write_text(json.dumps(record, indent=1), encoding="utf-8")
+        temp.replace(path)
+    except OSError:
+        logger.exception("Card-match: could not save the after-sync record")
+
+
+def after_sync_plan(data_dir: Path | None = None) -> list[str]:
+    """The index names to update after a card sync, in order: the indexes of the custom model in use (whole card, artwork) when the options in
+    use contain ``custom`` and that model is uploaded, then the default model's whole-card and artwork indexes."""
+    from . import custom_models, variants
+
+    plan: list[str] = []
+    try:
+        options = variants.parse(variants.active_label(data_dir))
+        if getattr(options, "custom", False):
+            entry = custom_models.selected(data_dir)
+            if entry is not None:
+                names = custom_models.index_names(entry["id"])
+                plan += [names["whole"], names["art"]]
+    except Exception:  # noqa: BLE001 - a broken setting must not stop the default update
+        logger.exception("Card-match: could not work out the custom model for the after-sync update")
+    return plan + [DEFAULT_MODEL, variants.ART_INDEX]
+
+
+def _run_one(name: str, build: Callable[[str], dict | None], *, turn_seconds: float = AFTER_SYNC_TURN_SECONDS) -> dict:
+    """One index update as a job of its own; waits its turn while another job (a manual one) is running. Returns {"index", "added", "error"}."""
+    deadline = time.monotonic() + turn_seconds
+    while True:
+        started, _state = jobs.start("index", lambda: build(name))
+        if started:
+            break
+        if time.monotonic() >= deadline:
+            return {"index": name, "added": 0, "error": "another job was still running"}
+        time.sleep(AFTER_SYNC_POLL_SECONDS)
+    jobs.wait()
+    state = jobs.status()
+    summary = state.get("summary") or {}
+    return {"index": name, "added": int(summary.get("embedded") or 0), "error": state.get("error")}
+
+
+def update_after_sync(*, data_dir: Path | None = None, build=None, turn_seconds: float = AFTER_SYNC_TURN_SECONDS) -> dict:
+    """Update the indexes of the picture model in use, then the default model's, one job after another. A failed step is recorded and the next
+    still runs. Saves and returns the record (``at``, ``steps``, ``added``, ``error``)."""
+    build = build or (lambda name: build_index_work(name, data_dir=data_dir))
+    plan = after_sync_plan(data_dir)
+    steps = [_run_one(name, build, turn_seconds=turn_seconds) for name in plan]
+    errors = [f"{step['index']}: {step['error']}" for step in steps if step["error"]]
+    record = {"at": _now(), "steps": steps, "added": sum(step["added"] for step in steps), "error": "; ".join(errors) or None}
+    _write_after_sync(record, data_dir)
+    if any(step["index"].startswith("custom-") and not step["error"] for step in steps):
+        try:
+            from . import warmup
+
+            warmup.promote_picture_model()  # keeps the GPU share with the model in use
+        except Exception:  # noqa: BLE001
+            logger.exception("Card-match: could not promote the picture model after the update")
+    return record
+
+
 def index_after_warmup(warmer) -> None:
-    """After the picture warmer finishes, add the new pictures to the index (SCAN_MATCHER_INDEX_AFTER_SYNC=1)."""
+    """After the picture warmer finishes, add the new pictures to the indexes of the picture model in use and of the default model
+    (SCAN_MATCHER_INDEX_AFTER_SYNC; on by default on prod)."""
     if not config.index_after_sync_enabled():
         return
 
@@ -248,6 +331,9 @@ def index_after_warmup(warmer) -> None:
         deadline = time.monotonic() + AUTORUN_WARMUP_WAIT_SECONDS
         while warmer.is_running() and time.monotonic() < deadline:
             time.sleep(10)
-        start_index()
+        try:
+            update_after_sync()
+        except Exception:  # noqa: BLE001
+            logger.exception("Card-match: the index update after a card sync failed")
 
     threading.Thread(target=wait_then_build, name="card-match-after-sync", daemon=True).start()

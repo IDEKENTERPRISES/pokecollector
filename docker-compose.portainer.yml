@@ -52,8 +52,9 @@ services:
       # The thresholds below were worked out on nonprod, so this stack needs no calibration of its own (a calibration stored on the model wins).
       CARD_MATCH_CUSTOM_MODEL: custom-f718bb84
       CARD_MATCH_CUSTOM_CALIBRATION: '{"model":"custom-f718bb84","source":"nonprod autorun 2026-11-19T06:33:16Z, 139 Tuned scans, 129 decided, 0 wrong","at":"2026-11-19T06:33:16+00:00","thresholds":{"sim_min_with_rules":0.30,"sim_min_picture_only":0.65,"lead_min_picture_only":0.10,"sim_min_picture_strong":0.81,"lead_min_picture_strong":0.13,"sim_min_name_picture":0.65,"lead_min_name_picture":0.06,"lookup_sim_set":0.31,"lookup_sim_total":0.37,"whole_sim_min":0.37,"reprint_art_lead":0.08,"same_name_picture_margin":0.10}}'
-      # Set to 1 in the stack's environment to add new card pictures to the index after each card sync.
-      SCAN_MATCHER_INDEX_AFTER_SYNC: ${SCAN_MATCHER_INDEX_AFTER_SYNC:-}
+      # On by default: after each card sync the new pictures are added to the indexes in use (the custom model's, then DINOv2-small's).
+      # Set it to 0 in the stack's environment to turn that off.
+      SCAN_MATCHER_INDEX_AFTER_SYNC: ${SCAN_MATCHER_INDEX_AFTER_SYNC:-1}
       # Default for the admin switch "Picture match first". Unset means off.
       SCAN_PICTURE_FIRST: ${SCAN_PICTURE_FIRST:-}
       # Scanner diagnostics (docs/CARD_MATCH.md, "Running it on prod"): every trainer's scans are kept on this server

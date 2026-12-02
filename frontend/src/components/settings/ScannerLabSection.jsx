@@ -20,6 +20,27 @@ function duration(seconds) {
   return `${(seconds / 3600).toFixed(1)} h`
 }
 
+// "Updated after the last card sync: 20 Nov 03:10 · +42 pictures (custom whole + art, default whole + art)". Null before the first one.
+export function afterSyncText(record) {
+  if (!record || !record.at) return null
+  const when = new Date(record.at)
+  const stamp = Number.isNaN(when.getTime()) ? record.at : `${when.getDate()} ${when.toLocaleString('en-GB', { month: 'short' })} ${String(when.getHours()).padStart(2, '0')}:${String(when.getMinutes()).padStart(2, '0')}`
+  const steps = record.steps || []
+  const label = step => `${String(step.index).startsWith('custom-') ? 'custom' : 'default'} ${String(step.index).endsWith('-art') ? 'art' : 'whole'}`
+  const groups = []
+  for (const step of steps.filter(step => !step.error)) {
+    const kind = String(step.index).startsWith('custom-') ? 'custom' : 'default'
+    const part = String(step.index).endsWith('-art') ? 'art' : 'whole'
+    const group = groups.find(item => item.kind === kind)
+    if (group) group.parts.push(part)
+    else groups.push({ kind, parts: [part] })
+  }
+  const done = groups.map(group => `${group.kind} ${group.parts.join(' + ')}`).join(', ')
+  const added = Number(record.added || 0)
+  const failed = steps.filter(step => step.error).map(label).join(', ')
+  return `Updated after the last card sync: ${stamp} · +${added.toLocaleString()} pictures${done ? ` (${done})` : ''}${record.error ? ` · failed: ${failed || record.error}` : ''}`
+}
+
 // "Picture model running on: GPU (Quadro P620) · warm-up 800 ms", with the reason when it fell back to the CPU.
 export function deviceText(part) {
   if (!part || !part.loaded) return 'not loaded yet';
@@ -1055,6 +1076,9 @@ export default function ScannerLabSection() {
             )}
           </div>
         </div>
+        {afterSyncText(data.last_after_sync) && (
+          <p className="border-t border-separator px-4 py-3 text-footnote text-text-secondary" data-testid="scanner-lab-after-sync">{afterSyncText(data.last_after_sync)}</p>
+        )}
         <AutorunPanel info={data.autorun_info} onChanged={refresh} jobRunning={running} />
         <CustomModels models={data.custom_models || []} busy={busy} onChanged={refresh} />
         {pictureFirst.data?.counts && <PictureFirstView data={pictureFirst.data} onOpenDecidedWrong={data.misses ? openDecidedWrong : undefined} />}
