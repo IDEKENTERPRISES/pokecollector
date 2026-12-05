@@ -8,6 +8,7 @@ from services.card_values import effective_market_price, normalize_price_field
 from services.card_visibility import visible_any_card_filter, visible_set_filter
 from services.analytics import sort_top_movers
 from services.delights import collection_dna
+from services.new_sets import unseen_new_set_filter
 from services.portfolio_valuation import (
     calculate_portfolio_valuation,
     portfolio_snapshot_fields,
@@ -381,8 +382,10 @@ def get_new_sets(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Get newly detected sets."""
-    new_sets = db.query(Set).filter(Set.is_new == True, visible_set_filter(db, current_user.id, "all")).all()
+    """Get newly detected sets this user has not seen."""
+    new_sets = db.query(Set).filter(
+        unseen_new_set_filter(db, current_user), visible_set_filter(db, current_user.id, "all")
+    ).all()
     return [
         {
             "id": s.id,

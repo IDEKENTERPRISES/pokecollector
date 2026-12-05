@@ -383,13 +383,8 @@ def create_custom_card(
             card_lang = existing_set.lang
     card_lang = card_lang or "en"
 
-    # Ensure set record exists if set_id given
-    if data.set_id:
-        existing_set = db.query(Set).filter(
-            (Set.tcg_set_id == data.set_id) | (Set.id == data.set_id)
-        ).first()
-        if not existing_set:
-            db.add(Set(id=data.set_id, name=data.set_id, total=0, tcg_set_id=data.set_id, lang=card_lang))
+    # A free-text set label stays on this card. The shared sets list comes from the
+    # catalogue sync, so creating a manual card never adds to it.
 
     # image_url is stored as images_small and images_large (unchanged, not TCGdex)
     card = Card(
@@ -1196,7 +1191,12 @@ def update_card_custom_image(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Set or clear a manual image URL for API cards that have no TCGdex image yet."""
+    """Set or clear a manual image URL for API cards that have no TCGdex image yet.
+
+    Admin only: the image stands in for the missing artwork for every user.
+    """
+    if current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin only")
     card = db.query(Card).filter(
         Card.id == card_id,
         visible_card_filter(db, current_user.id, "all"),

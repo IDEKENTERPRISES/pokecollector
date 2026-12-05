@@ -581,6 +581,7 @@ export function CardModal({ card, onClose, onEdit, defaultLang = 'en', ownedItem
   const [customImageVersion, setCustomImageVersion] = useState(0)
   const [localOwnedItems, setLocalOwnedItems] = useState(() => ownedItems || card.owned_items || [])
   const customImageInputId = useId()
+  const { user } = useAuth()
   const { t, formatPrice, pricePrimary, pricePrimaryField, exchangeRate, exchangeRateReady } = useSettings()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
@@ -609,8 +610,10 @@ export function CardModal({ card, onClose, onEdit, defaultLang = 'en', ownedItem
 
   const hasApiImage = Boolean(card?.images?.large || card?.images_large || card?.images?.small || card?.images_small || card?.image)
   const customImageCardId = card?.card_id || card?.id
-  const canEditCustomImage = !card.is_custom && !hasApiImage && typeof customImageCardId === 'string'
-  const customImageProxyUrl = canEditCustomImage && savedCustomImageUrl
+  const usesManualImage = !card.is_custom && !hasApiImage && typeof customImageCardId === 'string'
+  // The manual image is shown to everyone, so only an admin can change it.
+  const canEditCustomImage = usesManualImage && user?.role === 'admin'
+  const customImageProxyUrl = usesManualImage && savedCustomImageUrl
     ? `${cardImageUrl(customImageCardId, 'large')}?v=${customImageVersion}`
     : null
   const manualImageProxyUrl = card.is_custom ? resolveCardImageUrl(card, 'large') : null

@@ -9,6 +9,7 @@ try:
     from api.sets import MarkSetsSeenRequest, mark_sets_seen
     from database import Base
     from models import Set, Setting, User, UserSetting
+    from services.new_sets import unseen_new_set_ids
 
     SETTINGS_TEST_DEPS_AVAILABLE = True
 except ModuleNotFoundError:
@@ -94,10 +95,9 @@ class SetOverviewSettingsTests(unittest.TestCase):
 
         mark_sets_seen(MarkSetsSeenRequest(set_ids=["sv1_en"]), db=self.db, current_user=self.user)
 
-        self.assertFalse(self.db.query(Set).filter(Set.id == "sv1_en").one().is_new)
-        self.assertTrue(self.db.query(Set).filter(Set.id == "sv2_en").one().is_new)
+        self.assertEqual(unseen_new_set_ids(self.db, self.user), {"sv2_en"})
 
-    def test_mark_sets_seen_without_body_keeps_existing_mark_all_behavior(self):
+    def test_mark_sets_seen_without_body_marks_all(self):
         self.db.add_all([
             Set(id="sv1_en", tcg_set_id="sv1", name="One", is_new=True, lang="en"),
             Set(id="sv2_en", tcg_set_id="sv2", name="Two", is_new=True, lang="en"),
@@ -106,7 +106,7 @@ class SetOverviewSettingsTests(unittest.TestCase):
 
         mark_sets_seen(db=self.db, current_user=self.user)
 
-        self.assertEqual(self.db.query(Set).filter(Set.is_new == True).count(), 0)
+        self.assertEqual(unseen_new_set_ids(self.db, self.user), set())
 
 
 if __name__ == "__main__":

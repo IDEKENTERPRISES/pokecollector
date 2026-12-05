@@ -443,7 +443,7 @@ def upsert_set(db: Session, set_data: dict):
             if key != "id" and value is not None:
                 setattr(existing, key, value)
     else:
-        existing = Set(**set_data, is_new=True)
+        existing = Set(**set_data, is_new=True, new_detected_at=func.now())
         db.add(existing)
     return existing
 

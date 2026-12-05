@@ -16,6 +16,7 @@ from services.audit import record_audit
 from services.debug_logging import configure_debug_logging, get_debug_log_path
 from services.default_currency import default_currency
 from services.digital_sets import DIGITAL_SETS_SETTING_KEY, refresh_digital_catalogue_flags
+from services.new_sets import SEEN_SETS_KEY
 from services.exchange_rates import (
     ExchangeRateError,
     fallback_exchange_rate,
@@ -318,7 +319,7 @@ def _get_user_settings(db: Session, user_id: int) -> dict:
 
     # Load this user's own settings
     for row in db.query(UserSetting).filter(UserSetting.user_id == user_id).all():
-        if row.key not in MANAGED_SCANNER_KEYS:
+        if row.key not in MANAGED_SCANNER_KEYS and row.key != SEEN_SETS_KEY:
             result[row.key] = row.value
 
     # Env var fallback ONLY for admin — other users get empty defaults
