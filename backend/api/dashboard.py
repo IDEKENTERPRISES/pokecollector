@@ -6,6 +6,7 @@ from database import get_db
 from models import CollectionItem, Card, Set, PortfolioSnapshot, SyncLog, User
 from services.card_values import effective_market_price, normalize_price_field
 from services.card_visibility import visible_any_card_filter, visible_set_filter
+from services.new_sets import unseen_new_set_filter
 from services.portfolio_valuation import (
     PORTFOLIO_CALCULATION_VERSION,
     calculate_portfolio_valuation,
@@ -173,7 +174,7 @@ def get_dashboard(
 
     # New sets count
     new_sets_count = db.query(Set).filter(
-        Set.is_new == True,
+        unseen_new_set_filter(db, current_user),
         visible_set_filter(db, current_user.id, "all"),
     ).count()
 

@@ -756,6 +756,12 @@ def _run_migrations(conn):
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS whats_new_seen VARCHAR(24)",
         # Amounts stored before they were validated (also covers restored backups).
         *money_cleanup_statements(),
+        # "New" sets are dismissed per trainer; the detection time keeps them from being new
+        # to accounts created later. Sets still flagged count as detected now.
+        "ALTER TABLE sets ADD COLUMN IF NOT EXISTS new_detected_at TIMESTAMP",
+        "UPDATE sets SET new_detected_at = NOW() WHERE is_new AND new_detected_at IS NULL",
+        # Placeholder rows once created from the free-text set label of a manual card.
+        "DELETE FROM sets WHERE id = tcg_set_id AND name = id AND COALESCE(total, 0) = 0",
     ]
     for stmt in migrations:
         try:

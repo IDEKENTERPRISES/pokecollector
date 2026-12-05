@@ -28,7 +28,8 @@ class Set(Base):
     abbreviation = Column(String, nullable=True)
     series_id = Column(String, nullable=True)      # TCGdex series ID: "sv"
     series_logo = Column(String, nullable=True)    # Official series logo URL (with .webp)
-    is_new = Column(Boolean, default=False)
+    is_new = Column(Boolean, default=False)  # Found by a sync; dismissed per user (services/new_sets.py)
+    new_detected_at = Column(DateTime, nullable=True)
     is_digital = Column(Boolean, default=False)
     lang = Column(String, default="en")      # TCGdex language code, NEVER "both"
     updated_at = Column(DateTime, default=func.now())

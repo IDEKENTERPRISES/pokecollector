@@ -54,7 +54,7 @@ Code: `api/invites.py`, `services/audit.py`. Models `Invite` and `AuditLog` are 
 | POST | `/api/cards/custom/dismiss/{match_id}` | Dismiss match |
 | GET | `/api/cards/{card_id}/lang/{lang}` | Resolve equivalent card in another language |
 | GET | `/api/cards/{card_id}/price-history` | Price history |
-| PUT | `/api/cards/{card_id}/custom-image` | Set/clear a validated HTTPS fallback image for an API card with no TCGdex artwork |
+| PUT | `/api/cards/{card_id}/custom-image` | Set/clear a validated HTTPS fallback image for an API card with no TCGdex artwork (admin only; shown to everyone) |
 | GET | `/api/cards/{card_id}` | Card detail |
 | POST | `/api/cards/recognize` | Card recognition through the user's configured vision provider |
 | POST | `/api/cards/recognize/jobs` | Sanitize and enqueue up to 50 persistent scan photos |
@@ -98,7 +98,7 @@ Custom cards belong to exactly one user. Owners may publish a card as a shared t
 | GET | `/api/collection/stats/summary` | Collection summary |
 | GET | `/api/sets/` | List sets |
 | GET | `/api/sets/new` | Newly detected sets |
-| POST | `/api/sets/mark-seen` | Mark new-set badges seen |
+| POST | `/api/sets/mark-seen` | Mark new-set badges seen for the current user |
 | GET | `/api/sets/{set_id}` | Set detail |
 | GET | `/api/sets/{set_id}/checklist` | Set checklist |
 | GET | `/api/wishlist/` | Wishlist |

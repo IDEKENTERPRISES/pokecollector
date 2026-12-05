@@ -21,6 +21,7 @@ from services.card_upsert import upsert_card
 from services.card_visibility import get_configured_sync_languages, language_is_syncable, visible_set_filter
 from services.digital_sets import digital_sets_enabled
 from services.display_language import get_tcgdex_display_language
+from services.new_sets import mark_new_sets_seen, unseen_new_set_filter, unseen_new_set_ids
 from services.tcgdex_languages import DEFAULT_TCGDEX_SYNC_LANGUAGES, has_lang_suffix, is_supported_tcgdex_language, normalize_tcgdex_language
 
 logger = logging.getLogger(__name__)
@@ -122,7 +123,13 @@ def get_sets(
         set_lang = set_obj.lang or 'en'
         set_obj.owned_count = owned_map.get((tcg_id, set_lang), 0)
 
-    return sets
+    unseen = unseen_new_set_ids(db, current_user)
+    return [_set_for_user(set_obj, unseen) for set_obj in sets]
+
+
+def _set_for_user(set_obj: Set, unseen: set) -> SetBase:
+    """Copy carrying this user's own "new" flag; the shared row stays untouched."""
+    return SetBase.model_validate(set_obj).model_copy(update={"is_new": set_obj.id in unseen})
 
 
 @router.get("/new")
@@ -130,8 +137,10 @@ def get_new_sets(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Get newly detected sets."""
-    new_sets = db.query(Set).filter(Set.is_new == True, visible_set_filter(db, current_user.id, "all")).all()
+    """Get newly detected sets this user has not seen."""
+    new_sets = db.query(Set).filter(
+        unseen_new_set_filter(db, current_user), visible_set_filter(db, current_user.id, "all")
+    ).all()
     return new_sets
 
 
@@ -141,11 +150,8 @@ def mark_sets_seen(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Mark all new sets as seen."""
-    query = db.query(Set).filter(Set.is_new == True)
-    if body and body.set_ids is not None:
-        query = query.filter(Set.id.in_(body.set_ids))
-    query.update({"is_new": False}, synchronize_session=False)
+    """Mark new sets as seen, for the current user only."""
+    mark_new_sets_seen(db, current_user, body.set_ids if body else None)
     db.commit()
     return {"message": "All new sets marked as seen"}
 
@@ -160,7 +166,7 @@ def get_set(
     set_obj = db.query(Set).filter(Set.id == set_id, visible_set_filter(db, current_user.id, "all")).first()
     if not set_obj:
         raise HTTPException(status_code=404, detail="Set not found")
-    return set_obj
+    return _set_for_user(set_obj, unseen_new_set_ids(db, current_user))
 
 
 @router.get("/{set_id}/checklist")
