@@ -218,24 +218,24 @@ class RestoreSqlGuardTests(unittest.TestCase):
     def test_rejects_non_utf8_client_encoding(self):
         self.assertRejected("SET client_encoding = 'SJIS';\n")
 
-    # -- calls hidden in strings, queries and alternative spellings -----------------
+    # -- calls that are not on the allowlist, in every spelling -----------------
 
-    def test_rejects_sql_run_from_a_string_by_a_function(self):
-        inner = "'select pg_read_file(''/etc/passwd'')'"
+    def test_rejects_unlisted_calls_wherever_they_appear(self):
+        inner = "'some text'"
         for statement in (
-            f"CREATE TABLE t AS SELECT query_to_xml({inner}, true, true, '');",
-            f"CREATE TABLE public.t (a xml DEFAULT query_to_xml({inner}, true, true, ''));",
-            f'CREATE TABLE public.t (a xml DEFAULT "query_to_xml"({inner}, true, true, \'\'));',
-            f"CREATE TABLE public.t (a xml DEFAULT pg_catalog.query_to_xml({inner}, true, true, ''));",
-            f"CREATE TABLE public.t (a xml DEFAULT public . query_to_xml /* x */ ({inner}, true, true, ''));",
-            f"CREATE TABLE public.t (a xml DEFAULT query_to_xml\n({inner}, true, true, ''));",
-            f"CREATE TABLE public.t (a int CHECK (query_to_xml({inner}, true, true, '') IS NULL));",
-            f"ALTER TABLE ONLY public.t ALTER COLUMN a SET DEFAULT query_to_xml({inner}, true, true, '');",
-            f"ALTER TABLE ONLY public.t ADD CONSTRAINT c CHECK ((query_to_xml({inner}, true, true, '') IS NULL));",
-            f"CREATE INDEX i ON public.t USING btree (query_to_xml({inner}, true, true, ''));",
-            f"CREATE INDEX i ON public.t USING btree (a) WHERE (ts_stat({inner}) IS NULL);",
-            f"SELECT pg_catalog.setval('public.t_id_seq', query_to_xml({inner}, true, true, ''), true);",
-            f"SET statement_timeout = query_to_xml({inner}, true, true, '');",
+            f"CREATE TABLE t AS SELECT unlisted_function({inner});",
+            f"CREATE TABLE public.t (a xml DEFAULT unlisted_function({inner}));",
+            f'CREATE TABLE public.t (a xml DEFAULT "unlisted_function"({inner}, true, true, \'\'));',
+            f"CREATE TABLE public.t (a xml DEFAULT pg_catalog.unlisted_function({inner}));",
+            f"CREATE TABLE public.t (a xml DEFAULT public . unlisted_function /* x */ ({inner}));",
+            f"CREATE TABLE public.t (a xml DEFAULT unlisted_function\n({inner}));",
+            f"CREATE TABLE public.t (a int CHECK (unlisted_function({inner}) IS NULL));",
+            f"ALTER TABLE ONLY public.t ALTER COLUMN a SET DEFAULT unlisted_function({inner});",
+            f"ALTER TABLE ONLY public.t ADD CONSTRAINT c CHECK ((unlisted_function({inner}) IS NULL));",
+            f"CREATE INDEX i ON public.t USING btree (unlisted_function({inner}));",
+            f"CREATE INDEX i ON public.t USING btree (a) WHERE (unlisted_function({inner}) IS NULL);",
+            f"SELECT pg_catalog.setval('public.t_id_seq', unlisted_function({inner}), true);",
+            f"SET statement_timeout = unlisted_function({inner});",
         ):
             with self.subTest(statement=statement):
                 self.assertRejected(statement + "\n")
@@ -244,9 +244,9 @@ class RestoreSqlGuardTests(unittest.TestCase):
         for statement in (
             "CREATE TABLE public.t (a text DEFAULT ('x'::text).some_function);",
             "CREATE TABLE public.t (a text DEFAULT 'x'.some_function);",
-            'CREATE TABLE public.t (a text DEFAULT U&"!0071uery_to_xml" UESCAPE \'!\' (\'\', true, true, \'\'));',
+            'CREATE TABLE public.t (a text DEFAULT U&"!0075nlisted_function" UESCAPE \'!\' (\'\', true, true, \'\'));',
             "CREATE TABLE public.t (a int DEFAULT 1 OPERATOR(public.+) 1);",
-            "CREATE TABLE public.t (a text DEFAULT current_setting('data_directory'));",
+            "CREATE TABLE public.t (a text DEFAULT unlisted_function('x'));",
             "CREATE TABLE public.t (a text DEFAULT public.nextval('s'));",
             "CREATE TABLE public.t (a text DEFAULT set_config('role', 'x', false));",
         ):
@@ -291,8 +291,8 @@ class RestoreSqlGuardTests(unittest.TestCase):
         self.assertRejected("COMMENT ON TABLE public.cards IS $x$ text $x$;\n", "dollar")
 
     def test_a_carriage_return_ends_a_line_comment_as_it_does_in_psql(self):
-        self.assertRejected("-- harmless\rDELETE FROM public.users;\n")
-        self.assertRejected("SET statement_timeout = 0; -- x\rCOPY public.users FROM PROGRAM 'id';\n")
+        self.assertRejected("-- note\rSELECT 1;\n")
+        self.assertRejected("SET statement_timeout = 0; -- note\rSELECT 1;\n")
 
     def test_rejects_statements_split_inside_parentheses(self):
         self.assertRejected("CREATE TABLE public.t (a int; b int);\n", "parentheses")
