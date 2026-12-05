@@ -1,8 +1,7 @@
 """A "this browser has signed in to this account before" cookie.
 
-The login throttle counts failed passwords per username, which anybody who knows a username
-can add to. A browser holding this cookie is counted on its own instead
-(services/login_throttle.py).
+A browser holding this cookie is counted on its own by the login throttle
+(services/login_throttle.py) instead of in the counters shared by everyone using a username.
 
 The cookie is not a credential: it never signs anybody in, and the password is still checked.
 It holds a random device id and an expiry, signed with the server secret for one username.
