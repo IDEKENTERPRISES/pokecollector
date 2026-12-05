@@ -214,6 +214,7 @@ const ja = {
 
   // Collection
   collection: {
+    userLoadFailed: 'このコレクションを読み込めませんでした。',
     title: 'コレクション',
     userCollection: 'コレクション',
     empty: 'このコレクションにカードはありません',
@@ -363,6 +364,7 @@ const ja = {
 
   // Wishlist
   wishlist: {
+    loadFailed: 'ほしいものリストを読み込めませんでした。',
     title: 'ウィッシュリスト',
     subtitle: '欲しいカード · Telegram 通知用の価格アラートを設定',
     empty: 'ウィッシュリストは空です',
@@ -1210,6 +1212,10 @@ const ja = {
     traderDesc: '商品を 10 個売却する',
     rareFinder: 'レア発見者',
     rareFinderDesc: 'Illustration Rare カードを所持',
+  },
+  cardListPicker: {
+    loadFailed: 'カードを読み込めませんでした。',
+    ownedLoadFailed: 'あなたのカードを読み込めませんでした。',
   },
 }
 

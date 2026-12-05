@@ -214,6 +214,7 @@ const pl = {
 
   // Collection
   collection: {
+    userLoadFailed: 'Nie udało się wczytać tej kolekcji.',
     title: 'Kolekcja',
     userCollection: 'Kolekcja',
     empty: 'Brak kart w tej kolekcji',
@@ -363,6 +364,7 @@ const pl = {
 
   // Wishlist
   wishlist: {
+    loadFailed: 'Nie udało się wczytać listy życzeń.',
     title: 'Lista życzeń',
     subtitle: 'Karty, których chcesz · Ustaw alerty cenowe dla powiadomień Telegram',
     empty: 'Twoja lista życzeń jest pusta',
@@ -1210,6 +1212,10 @@ const pl = {
     traderDesc: 'Sprzedaj 10 produktów',
     rareFinder: 'Łowca rzadkości',
     rareFinderDesc: 'Posiadaj kartę Illustration Rare',
+  },
+  cardListPicker: {
+    loadFailed: 'Nie udało się wczytać kart.',
+    ownedLoadFailed: 'Nie udało się wczytać Twoich kart.',
   },
 }
 

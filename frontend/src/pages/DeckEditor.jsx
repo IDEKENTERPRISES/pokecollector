@@ -39,7 +39,8 @@ export default function DeckEditor() {
   const [showCsvImportModal, setShowCsvImportModal] = useState(false)
   const label = (key, values) => Object.entries(values).reduce((text, [name, value]) => text.replace(`{${name}}`, value), t(key))
   const { data: deck, isLoading } = useQuery({ queryKey: ['deck', deckId], queryFn: () => getDeck(deckId).then(response => response.data) })
-  const { data: collection = [] } = useQuery({ queryKey: ['deck-picker-collection'], queryFn: () => getCollection({}).then(response => response.data) })
+  const { data: collectionData, isError: collectionError, refetch: refetchCollection } = useQuery({ queryKey: ['deck-picker-collection'], queryFn: () => getCollection({}).then(response => response.data) })
+  const collection = collectionData || []
 
   const onSuccess = () => { invalidateDeck(queryClient, deckId); queryClient.invalidateQueries({ queryKey: ['deck-allocation'] }) }
   const updateMutation = useMutation({ mutationFn: data => updateDeck(deckId, data), onSuccess: () => { onSuccess(); setDetailsOpen(false); toast.success(t('decks.updated')) }, onError: error => toast.error(error.response?.data?.detail || t('decks.updateFailed')) })
@@ -226,6 +227,8 @@ export default function DeckEditor() {
           open={pickerOpen}
           title={t('decks.addCards')}
           collection={collection}
+          collectionFailed={collectionError && !collectionData}
+          onRetryCollection={() => refetchCollection()}
           existingCardIds={entries.map(entry => entry.card_id || entry.card?.id)}
           selectionMode="card"
           allowCatalog={!isRealDeck}

@@ -214,6 +214,7 @@ const zh = {
 
   // Collection
   collection: {
+    userLoadFailed: '无法加载此收藏。',
     title: '我的收藏',
     userCollection: '收藏',
     empty: '此收藏中还没有卡牌',
@@ -363,6 +364,7 @@ const zh = {
 
   // Wishlist
   wishlist: {
+    loadFailed: '无法加载你的愿望清单。',
     title: '愿望清单',
     subtitle: '想要的卡牌 · 设置价格提醒获取Telegram通知',
     empty: '你的愿望清单为空',
@@ -1210,6 +1212,10 @@ const zh = {
     traderDesc: '出售10个产品',
     rareFinder: '稀有猎人',
     rareFinderDesc: '拥有一张Illustration Rare卡牌',
+  },
+  cardListPicker: {
+    loadFailed: '无法加载卡牌。',
+    ownedLoadFailed: '无法加载你的卡牌。',
   },
 }
 

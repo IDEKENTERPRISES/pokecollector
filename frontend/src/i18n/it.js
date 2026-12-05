@@ -214,6 +214,7 @@ const it = {
 
   // Collection
   collection: {
+    userLoadFailed: 'Impossibile caricare questa collezione.',
     title: 'Collezione',
     userCollection: 'Collezione',
     empty: 'Nessuna carta in questa collezione',
@@ -363,6 +364,7 @@ const it = {
 
   // Wishlist
   wishlist: {
+    loadFailed: 'Impossibile caricare la tua lista dei desideri.',
     title: 'Lista desideri',
     subtitle: 'Carte che desideri · Imposta avvisi prezzo per notifiche Telegram',
     empty: 'La tua lista desideri è vuota',
@@ -1210,6 +1212,10 @@ const it = {
     traderDesc: 'Vendi 10 prodotti',
     rareFinder: 'Cacciatore di rarità',
     rareFinderDesc: 'Possiedi una carta Illustration Rare',
+  },
+  cardListPicker: {
+    loadFailed: 'Impossibile caricare le carte.',
+    ownedLoadFailed: 'Impossibile caricare le tue carte.',
   },
 }
 

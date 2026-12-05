@@ -212,6 +212,7 @@ const nl = {
 
   // Collection
   collection: {
+    userLoadFailed: 'Deze collectie kon niet worden geladen.',
     title: 'Collectie',
     userCollection: 'Collectie',
     empty: 'Geen kaarten in deze collectie',
@@ -361,6 +362,7 @@ const nl = {
 
   // Wishlist
   wishlist: {
+    loadFailed: 'Je verlanglijst kon niet worden geladen.',
     title: 'Verlanglijst',
     subtitle: 'Kaarten die je wilt · Stel prijsmeldingen in voor Telegram-notificaties',
     empty: 'Je verlanglijst is leeg',
@@ -1207,6 +1209,10 @@ const nl = {
     traderDesc: 'Verkoop 10 producten',
     rareFinder: 'Rare Zoeker',
     rareFinderDesc: 'Bezit een Illustration Rare kaart',
+  },
+  cardListPicker: {
+    loadFailed: 'Kaarten konden niet worden geladen.',
+    ownedLoadFailed: 'Je kaarten konden niet worden geladen.',
   },
 }
 

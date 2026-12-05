@@ -730,6 +730,7 @@ const en = {
 
   // Collection
   collection: {
+    userLoadFailed: 'This collection could not be loaded.',
     title: 'Collection',
     userCollection: 'Collection',
     ownPhoto: 'Your own photo of this card',
@@ -923,6 +924,7 @@ const en = {
 
   // Wishlist
   wishlist: {
+    loadFailed: 'Your wishlist could not be loaded.',
     title: 'Wishlist',
     subtitle: 'Cards you want · Set price alerts for Telegram notifications',
     empty: 'Your wishlist is empty',
@@ -1001,6 +1003,8 @@ const en = {
   },
 
   cardListPicker: {
+    loadFailed: 'Cards could not be loaded.',
+    ownedLoadFailed: 'Your cards could not be loaded.',
     ownedCards: 'My collection',
     allCards: 'All cards',
     searchAllCards: 'Search the full card catalog',

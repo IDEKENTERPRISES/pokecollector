@@ -214,6 +214,7 @@ const esMx = {
 
   // Collection
   collection: {
+    userLoadFailed: 'No se pudo cargar esta colección.',
     title: 'Colección',
     userCollection: 'Colección',
     empty: 'No hay cartas en esta colección',
@@ -363,6 +364,7 @@ const esMx = {
 
   // Wishlist
   wishlist: {
+    loadFailed: 'No se pudo cargar tu lista de deseos.',
     title: 'Lista de deseos',
     subtitle: 'Cartas que quieres · Define alertas de precio para notificaciones de Telegram',
     empty: 'Tu lista de deseos está vacía',
@@ -1210,6 +1212,10 @@ const esMx = {
     traderDesc: 'Vende 10 productos',
     rareFinder: 'Buscador de rarezas',
     rareFinderDesc: 'Posee una carta Illustration Rare',
+  },
+  cardListPicker: {
+    loadFailed: 'No se pudieron cargar las cartas.',
+    ownedLoadFailed: 'No se pudieron cargar tus cartas.',
   },
 }
 

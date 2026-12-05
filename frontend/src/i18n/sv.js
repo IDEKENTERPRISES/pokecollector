@@ -212,6 +212,7 @@ const sv = {
 
   // Collection
   collection: {
+    userLoadFailed: 'Den här samlingen kunde inte laddas.',
     title: 'Samling',
     userCollection: 'Samling',
     empty: 'Inga kort i den här samlingen',
@@ -361,6 +362,7 @@ const sv = {
 
   // Wishlist
   wishlist: {
+    loadFailed: 'Din önskelista kunde inte laddas.',
     title: 'Önskelista',
     subtitle: 'Kort du vill ha · Sätt prisvarningar för Telegram-notiser',
     empty: 'Din önskelista är tom',
@@ -1201,6 +1203,10 @@ const sv = {
     traderDesc: 'Sälj 10 produkter',
     rareFinder: 'Raritetsletare',
     rareFinderDesc: 'Äg ett Illustration Rare-kort',
+  },
+  cardListPicker: {
+    loadFailed: 'Korten kunde inte laddas.',
+    ownedLoadFailed: 'Dina kort kunde inte laddas.',
   },
 }
 

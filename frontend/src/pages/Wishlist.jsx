@@ -16,6 +16,11 @@ import { invalidateCardState, invalidateTcgdexFilterLanguages } from '../utils/q
 import { tcgdexLanguageLabel } from '../utils/tcgdexLanguages'
 import { useDynamicFilterUrlState } from '../hooks/useDynamicFilterUrlState'
 import { CardModal } from '../components/CardItem'
+import LoadError from '../components/LoadError'
+import { thresholdInputValue, thresholdUpdates } from '../utils/wishlistThresholds'
+import { parseMoneyInputValue } from '../utils/moneyInput'
+
+const NO_ITEMS = []
 
 const WISHLIST_FILTER_DEFINITIONS = {
   filterSet: { param: 'set', default: '' },
@@ -25,11 +30,12 @@ const WISHLIST_FILTER_DEFINITIONS = {
   filterHasAlert: { param: 'has_alert', default: false, type: 'boolean' },
 }
 
-function WishlistItemEditor({ item, onDone }) {
+export function WishlistItemEditor({ item, onDone }) {
   const [quantity, setQuantity] = useState(item.quantity || 1)
-  const [above, setAbove] = useState(item.price_alert_above || '')
-  const [below, setBelow] = useState(item.price_alert_below || '')
-  const { t } = useSettings()
+  // null until typed in, so an untouched threshold is never converted (and drifted) by saving.
+  const [above, setAbove] = useState(null)
+  const [below, setBelow] = useState(null)
+  const { t, exchangeRate, exchangeRateReady } = useSettings()
   const queryClient = useQueryClient()
 
   const normalizedQuantity = Math.max(1, Math.min(99, parseInt(quantity, 10) || 1))
@@ -37,8 +43,7 @@ function WishlistItemEditor({ item, onDone }) {
   const updateMutation = useMutation({
     mutationFn: () => updateWishlistItem(item.id, {
       quantity: normalizedQuantity,
-      price_alert_above: above ? parseFloat(above) : null,
-      price_alert_below: below ? parseFloat(below) : null,
+      ...thresholdUpdates({ above, below }, exchangeRate),
     }),
     onSuccess: () => {
       toast.success(t('wishlist.updated'))
@@ -59,16 +64,18 @@ function WishlistItemEditor({ item, onDone }) {
       <div className="flex items-center gap-1">
         <span className="text-xs text-text-muted">↑</span>
         <input type="number" step="0.01" placeholder={t('wishlist.aboveLabel')}
-          value={above}
+          value={above ?? thresholdInputValue(item.price_alert_above, exchangeRate, exchangeRateReady)}
+          disabled={!exchangeRateReady}
           onChange={(e) => setAbove(e.target.value)} className="input w-20 py-1 text-xs" />
       </div>
       <div className="flex items-center gap-1">
         <span className="text-xs text-text-muted">↓</span>
         <input type="number" step="0.01" placeholder={t('wishlist.belowLabel')}
-          value={below}
+          value={below ?? thresholdInputValue(item.price_alert_below, exchangeRate, exchangeRateReady)}
+          disabled={!exchangeRateReady}
           onChange={(e) => setBelow(e.target.value)} className="input w-20 py-1 text-xs" />
       </div>
-      <button onClick={() => updateMutation.mutate()} className="text-green hover:text-green/80">
+      <button onClick={() => updateMutation.mutate()} disabled={!exchangeRateReady} className="text-green hover:text-green/80 disabled:opacity-30">
         <Check size={14} />
       </button>
       <button onClick={onDone} className="text-text-muted hover:text-text-primary">
@@ -136,7 +143,7 @@ function WishlistCardModal({ item, onClose, onAddToCollection, onRemove }) {
 }
 
 export default function Wishlist() {
-  const { t, formatPrice, pricePrimaryField } = useSettings()
+  const { t, formatPrice, pricePrimaryField, exchangeRate } = useSettings()
   const confirmDialog = useConfirmDialog()
   const [editingId, setEditingId] = useState(null)
   const [selectedItem, setSelectedItem] = useState(null)
@@ -152,10 +159,11 @@ export default function Wishlist() {
   const { filterSet, filterRarity, filterMinPrice, filterMaxPrice, filterHasAlert } = filters
   const queryClient = useQueryClient()
 
-  const { data: items = [], isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['wishlist'],
     queryFn: () => getWishlist().then(r => r.data),
   })
+  const items = data || NO_ITEMS
 
   const removeMutation = useMutation({
     mutationFn: (id) => removeFromWishlist(id),
@@ -196,13 +204,17 @@ export default function Wishlist() {
 
   const hasActiveFilters = filterSet || filterRarity || filterMinPrice || filterMaxPrice || filterHasAlert
 
+  // The price filters are typed in the display currency; card prices are EUR.
+  const minPriceEur = parseMoneyInputValue(filterMinPrice, exchangeRate)
+  const maxPriceEur = parseMoneyInputValue(filterMaxPrice, exchangeRate)
+
   const filtered = useMemo(() => {
     let result = items.filter(item => {
       const price = getEffectiveCardPrice(item.card, null, pricePrimaryField)
       if (filterSet && item.card?.set_ref?.id !== filterSet) return false
       if (filterRarity && item.card?.rarity !== filterRarity) return false
-      if (filterMinPrice && (price == null || price < parseFloat(filterMinPrice))) return false
-      if (filterMaxPrice && (price == null || price > parseFloat(filterMaxPrice))) return false
+      if (minPriceEur != null && (price == null || price < minPriceEur)) return false
+      if (maxPriceEur != null && (price == null || price > maxPriceEur)) return false
       if (filterHasAlert && !item.price_alert_above && !item.price_alert_below) return false
       return true
     })
@@ -221,7 +233,7 @@ export default function Wishlist() {
     })
 
     return result
-  }, [items, filterSet, filterRarity, filterMinPrice, filterMaxPrice, filterHasAlert, sortBy, sortOrder, pricePrimaryField])
+  }, [items, filterSet, filterRarity, minPriceEur, maxPriceEur, filterHasAlert, sortBy, sortOrder, pricePrimaryField])
 
   // The wishlist's own actions (sort and filters) live in the nav bar's "⋯" menu.
   const hasItems = items.length > 0
@@ -264,6 +276,8 @@ export default function Wishlist() {
         <div className="space-y-3">
           {[...Array(3)].map((_, i) => <div key={i} className="skeleton h-20 rounded-xl" />)}
         </div>
+      ) : isError && !data ? (
+        <LoadError message={t('wishlist.loadFailed')} onRetry={() => refetch()} t={t} />
       ) : items.length === 0 ? (
         <div className="card text-center py-20">
           <Heart size={48} className="mx-auto mb-4 text-text-muted" />

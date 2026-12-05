@@ -214,6 +214,7 @@ const zhTw = {
 
   // Collection
   collection: {
+    userLoadFailed: '無法載入此收藏。',
     title: '我的收藏',
     userCollection: '收藏',
     empty: '此收藏中還沒有卡牌',
@@ -363,6 +364,7 @@ const zhTw = {
 
   // Wishlist
   wishlist: {
+    loadFailed: '無法載入你的願望清單。',
     title: '願望清單',
     subtitle: '想要的卡牌 · 設定價格提醒以接收 Telegram 通知',
     empty: '你的願望清單為空',
@@ -1210,6 +1212,10 @@ const zhTw = {
     traderDesc: '出售10個產品',
     rareFinder: '稀有獵人',
     rareFinderDesc: '擁有一張 Illustration Rare 卡牌',
+  },
+  cardListPicker: {
+    loadFailed: '無法載入卡牌。',
+    ownedLoadFailed: '無法載入你的卡牌。',
   },
 }
 

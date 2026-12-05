@@ -7,6 +7,7 @@ import { readPwaFlags } from './pwa/flags'
 import { handlePreloadError, initServiceWorker } from './pwa/register'
 import { updateStore } from './pwa/updateStore'
 import { startDataEpochWatch } from './offline/dataEpoch'
+import { onSessionExpired } from './offline/sessionExpiry'
 import { probe as probeServer } from './offline/outbox/probe'
 import './components/card-system/tokens.css'
 import './index.css'
@@ -31,6 +32,12 @@ const queryClient = new QueryClient({
       networkMode: 'always',
     },
   },
+})
+
+// A session that ends under the app (401) drops everything cached in memory, offline queue on or off.
+onSessionExpired(() => {
+  queryClient.cancelQueries()
+  queryClient.clear()
 })
 
 // A server wipe of all user data clears this device and signs it out (offline/dataEpoch.js).

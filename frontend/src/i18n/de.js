@@ -397,6 +397,7 @@ const de = {
 
   // Collection
   collection: {
+    userLoadFailed: 'Diese Sammlung konnte nicht geladen werden.',
     title: 'Kollektion',
     userCollection: 'Sammlung',
     ownPhoto: 'Dein eigenes Foto dieser Karte',
@@ -561,6 +562,7 @@ const de = {
 
   // Wishlist
   wishlist: {
+    loadFailed: 'Deine Wunschliste konnte nicht geladen werden.',
     title: 'Wunschliste',
     subtitle: 'Gewünschte Karten · Preisalarme für Telegram-Benachrichtigungen',
     empty: 'Deine Wunschliste ist leer',
@@ -634,6 +636,8 @@ const de = {
 
   // Shared card-list picker
   cardListPicker: {
+    loadFailed: 'Karten konnten nicht geladen werden.',
+    ownedLoadFailed: 'Deine Karten konnten nicht geladen werden.',
     ownedCards: 'Meine Sammlung',
     allCards: 'Alle Karten',
     searchAllCards: 'Im gesamten Kartenkatalog suchen',

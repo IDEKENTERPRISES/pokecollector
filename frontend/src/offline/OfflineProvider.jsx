@@ -21,6 +21,7 @@ import { checkIn } from '../progress/checkin'
 import { buildPrefetchPlan, runPrefetch } from './prefetch'
 import { clearAllUserData, clearOtherUsersData } from './sessionCleanup'
 import { guardProbeWithEpoch, onDataWiped } from './dataEpoch'
+import { onSessionExpired } from './sessionExpiry'
 import { probe as defaultProbe } from './outbox/probe'
 import { createSyncReporter } from './syncToasts'
 import { OutboxContext } from './useOutbox'
@@ -151,16 +152,19 @@ export function OfflineProvider({ children }) {
       return result
     }
     setOutbox(instance)
-    // Wiped server: stop the queue and the cache saver first, so nothing is written back or sent.
-    const unlistenWipe = onDataWiped(async () => {
+    // Wiped server or ended session: stop the queue and the cache saver first, so nothing is written back or sent.
+    const stopWriters = async () => {
       signingOutRef.current = true
       await persisterRef.current?.stop()
       instance.stop()
       queryClient.cancelQueries()
       queryClient.clear()
-    })
+    }
+    const unlistenWipe = onDataWiped(stopWriters)
+    const unlistenExpiry = onSessionExpired(stopWriters)
     return () => {
       unlistenWipe()
+      unlistenExpiry()
       instance.stop()
       setOutbox(null)
     }
