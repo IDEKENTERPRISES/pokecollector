@@ -29,6 +29,9 @@ services:
               count: 1
               capabilities: [gpu]
     environment:
+      # Public stacks (prod, and nonprod which merges this file) always require a login, whatever the database's
+      # stored setting says (an older backup can carry "single user"). The in-app toggle is disabled.
+      USER_MODE: multi
       # Display currency for new users (and anyone who has not chosen one), e.g. GBP. Set DEFAULT_CURRENCY in the
       # Portainer stack's environment (stack variables only reach the container through this line); unset means EUR.
       DEFAULT_CURRENCY: ${DEFAULT_CURRENCY:-EUR}

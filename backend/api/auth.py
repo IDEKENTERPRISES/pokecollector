@@ -3,7 +3,7 @@ import os
 import re
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError
@@ -28,8 +28,15 @@ from services.sessions import (
     revoke_sessions,
     touch,
 )
+from services import login_device
 from services.client_ip import client_ip
 from services.login_throttle import login_throttle
+from services.trainer_names import (
+    MIN_LENGTH as MIN_NAME_LENGTH,
+    TrainerNameError,
+    clean_trainer_name,
+    trainer_name_taken,
+)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -119,6 +126,13 @@ def account_fields(user) -> dict:
 def validate_avatar_id(avatar_id: int | None):
     if avatar_id is not None and (avatar_id < 1 or avatar_id > 151):
         raise HTTPException(status_code=400, detail="avatar_id must be 1-151")
+
+
+def validate_trainer_name(raw: str | None, min_length: int = MIN_NAME_LENGTH) -> str:
+    try:
+        return clean_trainer_name(raw, min_length)
+    except TrainerNameError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 def field_was_set(model: BaseModel, field_name: str) -> bool:
@@ -253,9 +267,15 @@ def session_id_from_token(token: str | None) -> str | None:
 
 
 @router.post("/login", response_model=TokenResponse)
-def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+def login(
+    request: Request,
+    response: Response,
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    db: Session = Depends(get_db),
+):
     ip = client_ip(request)
-    retry_after = login_throttle.retry_after(ip, form_data.username)
+    device_id = login_device.known_device(request, form_data.username)
+    retry_after = login_throttle.retry_after(ip, form_data.username, device_id)
     if retry_after:
         raise HTTPException(
             status_code=429,
@@ -267,9 +287,10 @@ def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db
     # which usernames exist.
     password_ok = verify_password(form_data.password, user.hashed_password if user else DUMMY_PASSWORD_HASH)
     if not user or not password_ok:
-        login_throttle.record_failure(ip, form_data.username)
+        login_throttle.record_failure(ip, form_data.username, device_id)
         raise HTTPException(status_code=401, detail="Incorrect username or password")
-    login_throttle.record_success(form_data.username)
+    login_throttle.record_success(form_data.username, ip, device_id)
+    login_device.remember(response, request, user.username, device_id)
     lifetime = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     session = create_session(db, user.id, lifetime, request.headers.get("user-agent"))
     token = create_access_token(
@@ -355,11 +376,12 @@ def create_user(
     validate_avatar_id(data.avatar_id)
     validate_role(data.role)
     validate_new_password(data.password)
-    existing = db.query(User).filter(User.username == data.username).first()
-    if existing:
+    # An administrator may still choose a one-character name.
+    username = validate_trainer_name(data.username, min_length=1)
+    if trainer_name_taken(db, username):
         raise HTTPException(status_code=400, detail="Username already exists")
     user = User(
-        username=data.username,
+        username=username,
         hashed_password=hash_password(data.password),
         role=data.role,
         is_active=True,
@@ -367,7 +389,11 @@ def create_user(
         must_change_password=data.must_change_password,
     )
     db.add(user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Username already exists") from None
     db.refresh(user)
     return {"id": user.id, "username": user.username, "role": user.role, "is_active": user.is_active, "avatar_id": user.avatar_id}
 
@@ -390,8 +416,14 @@ def update_user(
         raise HTTPException(status_code=404, detail="User not found")
     ensure_keeps_active_admin(db, user, data)
     if data.username is not None:
-        _sync_public_handle_for_username(db, user, data.username)
-        user.username = data.username
+        username = data.username
+        # An unchanged name is left alone, so an older account can still be edited.
+        if username != user.username:
+            username = validate_trainer_name(username, min_length=1)
+            if trainer_name_taken(db, username, exclude_user_id=user.id):
+                raise HTTPException(status_code=409, detail="Username already taken")
+        _sync_public_handle_for_username(db, user, username)
+        user.username = username
     if data.password is not None:
         user.hashed_password = hash_password(data.password)
         # A reset must end whoever held the old password.
@@ -752,14 +784,12 @@ def set_whats_new_seen(data: dict, current_user: User = Depends(get_current_user
 
 @router.put("/me/username")
 def change_username(data: dict, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    new_username = (data.get("username") or "").strip()
-    if not new_username or len(new_username) < 2:
-        raise HTTPException(status_code=400, detail="Username must be at least 2 characters")
-    if len(new_username) > 32:
-        raise HTTPException(status_code=400, detail="Username must be at most 32 characters")
-    existing = db.query(User).filter(User.username == new_username, User.id != current_user.id).first()
-    if existing:
-        raise HTTPException(status_code=409, detail="Username already taken")
+    new_username = data.get("username")
+    # Saving the current name again is always allowed, even one older than these rules.
+    if new_username != current_user.username:
+        new_username = validate_trainer_name(new_username)
+        if new_username != current_user.username and trainer_name_taken(db, new_username, current_user.id):
+            raise HTTPException(status_code=409, detail="Username already taken")
     _sync_public_handle_for_username(db, current_user, new_username)
     current_user.username = new_username
     try:

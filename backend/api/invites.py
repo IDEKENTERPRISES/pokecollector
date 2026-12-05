@@ -9,9 +9,9 @@ import secrets
 from datetime import datetime, timedelta
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, update
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -20,20 +20,23 @@ from api.auth import (
     get_current_user,
     multi_user_enabled,
     validate_new_password,
+    validate_trainer_name,
 )
 from database import get_db
 from models import AuditLog, Invite, User
+from services import login_device
 from services.audit import record_audit, serialize_audit
 from services.auth import ACCESS_TOKEN_EXPIRE_MINUTES, create_access_token, hash_password
 from services.client_ip import client_ip
 from services.login_throttle import LoginThrottle
 from services.sessions import create_session
+from services.trainer_names import trainer_name_taken
 
 router = APIRouter()
 
 # Accept and check attempts with a bad token are throttled per client address, separately from
 # logins so a refused invite never locks anyone out of signing in.
-invite_throttle = LoginThrottle()
+invite_throttle = LoginThrottle(pair_max_failures=None)
 
 REJECT_MESSAGES = {
     "not_found": "This invite link is not valid.",
@@ -42,9 +45,6 @@ REJECT_MESSAGES = {
     "expired": "This invite has expired.",
     "multi_user_off": "Invites are not available right now.",
 }
-MIN_USERNAME = 2
-MAX_USERNAME = 32
-
 
 INVITE_ROLE = "trainer"  # invites never create admins
 
@@ -302,7 +302,13 @@ def check_invite(token: str, request: Request, db: Session = Depends(get_db)):
 
 
 @router.post("/invites/{token}/accept", response_model=TokenResponse)
-def accept_invite(token: str, data: AcceptInviteRequest, request: Request, db: Session = Depends(get_db)):
+def accept_invite(
+    token: str,
+    data: AcceptInviteRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
     _throttled(request)
     if not multi_user_enabled(db):
         raise HTTPException(status_code=409, detail={"reason": "multi_user_off", "message": REJECT_MESSAGES["multi_user_off"]})
@@ -310,15 +316,10 @@ def accept_invite(token: str, data: AcceptInviteRequest, request: Request, db: S
     if reason:
         _reject(db, request, invite, reason, 404 if reason == "not_found" else 410)
 
-    username = (data.username or "").strip()
-    if len(username) < MIN_USERNAME or len(username) > MAX_USERNAME:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Username must be {MIN_USERNAME}-{MAX_USERNAME} characters",
-        )
+    username = validate_trainer_name(data.username)
     validate_new_password(data.password)
     # Case-insensitive, so an invitee cannot register "Admin" next to "admin".
-    if db.query(User).filter(func.lower(User.username) == username.lower()).first():
+    if trainer_name_taken(db, username):
         raise HTTPException(status_code=400, detail="Username already exists")
 
     user = User(
@@ -379,6 +380,7 @@ def accept_invite(token: str, data: AcceptInviteRequest, request: Request, db: S
         {"sub": str(user.id), "role": user.role, "sid": session.id},
         expires_delta=lifetime,
     )
+    login_device.remember(response, request, user.username)
     return TokenResponse(
         access_token=access_token,
         user={

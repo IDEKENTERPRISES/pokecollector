@@ -1161,6 +1161,38 @@ def migrate_card_ids():
         db.close()
 
 
+def ensure_unique_trainer_names(target_engine=None) -> bool:
+    """A unique index on lower(username): trainer names may not differ only by case.
+
+    An existing install may already hold such names. They are not renamed (sign-in uses the
+    exact name, so a silent rename would lock its owner out): they are logged, the index is
+    skipped and startup carries on. The app refuses new duplicates either way, and the index
+    is added on the first start after an administrator has renamed the accounts.
+    Returns True when the index is in place."""
+    target = target_engine or engine
+    try:
+        with target.begin() as conn:
+            duplicates = conn.execute(text(
+                "SELECT id, username FROM users WHERE lower(username) IN "
+                "(SELECT lower(username) FROM users GROUP BY lower(username) HAVING count(*) > 1) "
+                "ORDER BY lower(username), id"
+            )).fetchall()
+            if duplicates:
+                logger.warning(
+                    "Trainer names that differ only by case: %s. Rename all but one of each in "
+                    "Settings; the unique trainer name index is skipped until the next start after that.",
+                    ", ".join(f"{name!r} (user id {user_id})" for user_id, name in duplicates),
+                )
+                return False
+            conn.execute(text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ux_users_username_lower ON users (lower(username))"
+            ))
+        return True
+    except Exception:
+        logger.warning("Could not add the unique trainer name index", exc_info=True)
+        return False
+
+
 def init_db():
     """Initialize the database: create tables, run migrations, seed settings."""
     from models import Base as ModelBase, Setting, User
@@ -1183,6 +1215,9 @@ def init_db():
     # ambiguous stored variants must stop startup rather than silently changing
     # their pricing meaning or leaving the database unconstrained.
     harden_collection_variant_constraints()
+
+    # Trainer names are unique ignoring case (existing clashes are logged, never fatal).
+    ensure_unique_trainer_names()
 
     # Link old card-level collection binder rows to exact owned rows.
     try:

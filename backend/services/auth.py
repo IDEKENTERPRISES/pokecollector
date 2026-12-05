@@ -151,7 +151,8 @@ def bootstrap_admin(db: Session):
         return
 
     username = os.getenv("ADMIN_USERNAME", "admin")
-    password = os.getenv("ADMIN_PASSWORD") or secrets.token_urlsafe(20)
+    env_password = os.getenv("ADMIN_PASSWORD")
+    password = env_password or secrets.token_urlsafe(20)
     log_credentials = os.getenv("ADMIN_BOOTSTRAP_LOG", "true").lower() != "false"
 
     admin = User(
@@ -185,8 +186,12 @@ def bootstrap_admin(db: Session):
         db.execute(text(f"UPDATE {table} SET user_id = :uid WHERE user_id IS NULL"), {"uid": admin.id})
     db.commit()
 
-    if log_credentials:
-        logger.info("Initial admin user created — username: %s", username)
-        logger.info("Initial admin password: %s", password)  # nosec — intentional, user can set ADMIN_PASSWORD env var instead
-    else:
+    if not log_credentials:
         logger.info("Initial admin user created (credentials suppressed)")
+    elif env_password:
+        # A password the operator chose is never written to the log.
+        logger.info("Initial admin user created — username: %s, password taken from ADMIN_PASSWORD", username)
+    else:
+        logger.info("Initial admin user created — username: %s", username)
+        # The only way to learn a generated password; set ADMIN_PASSWORD to avoid this line.
+        logger.info("Initial admin password: %s", password)  # nosec
