@@ -60,7 +60,7 @@ test('request bodies are small by default and large only on the upload locations
     '= /api/settings/scanner/test': '1M',
     '= /api/cards/recognize': '20M',
     '= /api/card-match/models': '410M',
-    '= /api/backup/restore': '100M',
+    '= /api/backup/restore': '500M',
     '^~ /api/collection/': '20M',
     '^~ /api/': '10M',
   });
