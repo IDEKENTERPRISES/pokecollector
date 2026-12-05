@@ -39,7 +39,7 @@ class FeedPushBase(FeedBase):
         self.sent = []
         patcher = patch.object(
             notifications, "_send",
-            side_effect=lambda db, uid, payload: self.sent.append((uid, json.loads(payload))) or {"sent": 1, "removed": 0},
+            side_effect=lambda db, uid, payload, force=True: self.sent.append((uid, json.loads(payload))) or {"sent": 1, "removed": 0},
         )
         patcher.start()
         self.addCleanup(patcher.stop)

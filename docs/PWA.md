@@ -90,6 +90,21 @@ Once a device is enabled, Settings › Notifications lists what to be notified a
 - **Icon number:** the number on the Home Screen icon is the scans waiting for review. The app updates it on start, when it returns to the foreground and when scans change; a scans-ready push sets it too (`app_badge` in the payload). It needs notification permission and iOS 16.4 or later, and does nothing where the Badging API is missing. Informational notifications are never counted.
 - Telegram's new-sets message is now sent when a sync finds new sets (and `TELEGRAM_ENABLED=false` still silences it).
 
+#### While the app is open
+
+A device reports every 30 s that it has the app open, and reports that it left as soon as the app is hidden. For `PUSH_FOREGROUND_WINDOW_SECONDS` (default 60) after an "open" report it gets no push, but only for news the app itself shows:
+
+| Notification | With the app open | Where the app shows it |
+|---|---|---|
+| Scans ready to review | push waits | number on the Scan tab, Home |
+| Badges | push waits | unlock sheet |
+| Swap offers and counter-offers | push waits | Home, Profile |
+| Weekly recap | push waits | card on Home |
+| Wrapped | push waits | banner on Home |
+| Wishlist price alerts, announcements, goal milestones, reactions and comments, other swap updates, daily digest, test notification | push is sent | |
+
+A waiting push is not counted as sent. It is tried again until a device receives it (for example once the app is closed), and dropped if by then the scans are reviewed, the badge was seen or the offer moved on. When another of the trainer's devices received it, it counts as sent. The rule is `may_skip_in_foreground` in `services/notifications.py`; a new category is always sent unless it is marked `in_app` there.
+
 Server side: `services/notifications.py` (queue table `notification_queue`, flushed every 30 seconds by the scheduler).
 
 ## Opening the app offline (cached sign-in)

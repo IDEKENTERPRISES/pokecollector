@@ -167,7 +167,7 @@ class NotificationLoopIsolationTests(NotificationTestCase):
         self.db.commit()
         sent = []
 
-        def send(db, user_id, payload):
+        def send(db, user_id, payload, force=True):
             if user_id == self.b.id:
                 raise RuntimeError("boom")
             sent.append(user_id)

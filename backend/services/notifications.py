@@ -4,6 +4,15 @@ See docs/ENGAGEMENT_DESIGN.md §7 P4. Instant categories (scans ready, wishlist 
 are queued and sent by `flush_due` as soon as quiet hours allow; digest categories (new sets,
 wishlist dips, big movers) are queued and sent as one push a day at the user's digest time.
 
+A device with the app open gets no push only where the app itself shows the news (see
+`may_skip_in_foreground`):
+
+- held while the app is open: scans ready (Scan tab badge), badges (unlock sheet), swap offers and
+  counter-offers (Home and Profile), weekly recap (Home card), Wrapped (Home banner). When no device
+  got the push, the row stays unsent and is tried again later.
+- always sent, app open or not (nothing in the app announces them): wishlist price alerts,
+  announcements, goal milestones, feed activity, the other swap updates and the daily digest.
+
 Each queued row keeps `details`, what the event was about as it was when it happened (card name,
 prices, badge id, ...). Pushes say what they are about by default; a trainer who switches off
 "Show card names and prices" (`notify_show_details`) gets the content-light texts instead.
@@ -43,6 +52,8 @@ DEFAULT_DIGEST_HOUR = 18
 QUIET_START_HOUR = 22
 QUIET_END_HOUR = 8
 QUEUE_RETENTION_DAYS = 30
+# Shortest wait before a push held because the app was open is tried again.
+FOREGROUND_RETRY_SECONDS = 30
 
 # Reactions and comments on a trainer's feed events (docs/SOCIAL_DESIGN.md §6.7).
 # The first activity on an event pushes at once; more within this many seconds folds into one follow-up push.
@@ -71,21 +82,23 @@ class Category:
     timing: str | None  # None: not wired yet (a later phase turns it on)
     navigate: str
     digest_text: str  # singular/plural handled by `_digest_line`
+    # The app shows this news itself, so the push may wait while the app is open. False: always send.
+    in_app: bool = False
 
 
 # Later phases (badges P6, goals P10, swap offers P11, weekly recap P9) add their entry here
 # with a `timing`; the Settings UI shows a row only for categories in `UI_CATEGORIES`.
 CATEGORIES: dict[str, Category] = {
-    "scans_ready": Category("scans_ready", True, INSTANT, "/scans", "scan"),
+    "scans_ready": Category("scans_ready", True, INSTANT, "/scans", "scan", in_app=True),
     "wishlist_alerts": Category("wishlist_alerts", True, INSTANT, "/wishlist", "price alert"),
     "new_sets": Category("new_sets", True, DIGEST, "/sets", "new set"),
     "wishlist_dips": Category("wishlist_dips", True, DIGEST, "/wishlist", "wishlist dip"),
     "big_movers": Category("big_movers", False, DIGEST, "/collection", "big mover"),
-    "weekly_recap": Category("weekly_recap", False, INSTANT, "/", "recap"),
-    "wrapped": Category("wrapped", True, INSTANT, "/", "Wrapped"),
-    "badges": Category("badges", True, INSTANT, "/achievements", "badge"),
+    "weekly_recap": Category("weekly_recap", False, INSTANT, "/", "recap", in_app=True),
+    "wrapped": Category("wrapped", True, INSTANT, "/", "Wrapped", in_app=True),
+    "badges": Category("badges", True, INSTANT, "/achievements", "badge", in_app=True),
     "goal_milestones": Category("goal_milestones", True, INSTANT, "/goals", "goal"),
-    "swap_offers": Category("swap_offers", True, INSTANT, "/trades/offers", "swap offer"),
+    "swap_offers": Category("swap_offers", True, INSTANT, "/trades/offers", "swap offer", in_app=True),
     "feed_activity": Category("feed_activity", True, INSTANT, "/leaderboard/activity", "reaction or comment"),
     "announcements": Category("announcements", True, INSTANT, "/", "announcement"),
 }
@@ -94,6 +107,20 @@ CATEGORIES: dict[str, Category] = {
 ANNOUNCEMENT_ROUTES = ("/", "/sets", "/wishlist", "/collection", "/scans", "/achievements", "/leaderboard/activity")
 # Swap offers are social: the frontend shows their Settings row only while the admin's switch is on.
 UI_CATEGORIES = [c.id for c in CATEGORIES.values() if c.timing]
+
+
+# Swap updates that Home and Profile show as "waiting for you"; the other kinds only change the offer list.
+SWAP_IN_APP_KINDS = ("offer", "counter")
+
+
+def may_skip_in_foreground(category: str, details: dict | None = None) -> bool:
+    """True when the app shows this notification itself, so a device with the app open needs no push."""
+    spec = CATEGORIES.get(category)
+    if spec is None or not spec.in_app:
+        return False
+    if category == "swap_offers":
+        return (details or {}).get("kind") in SWAP_IN_APP_KINDS
+    return True
 
 
 def pref_key(category: str) -> str:
@@ -830,10 +857,13 @@ def _mark_sent(rows, now: datetime.datetime) -> None:
         row.sent_at = now
 
 
-def _send(db: Session, user_id: int, payload: str) -> dict | None:
-    """Send to the user's devices. Returns the `send_to_user` counts, or None when it raised."""
+def _send(db: Session, user_id: int, payload: str, *, force: bool = True) -> dict | None:
+    """Send to the user's devices. Returns the `send_to_user` counts, or None when it raised.
+
+    `force` (the default) includes devices that have the app open.
+    """
     try:
-        return push.send_to_user(db, user_id, payload)
+        return push.send_to_user(db, user_id, payload, force=force)
     except Exception:
         logger.exception("Web push failed for user %s", user_id)
         return None
@@ -846,6 +876,22 @@ def _sent_reason(outcome: dict | None) -> str:
     skipped = outcome.get("skipped_foreground", 0)
     extra = f" skipped_foreground={skipped}" if skipped else ""
     return f"sent={outcome.get('sent', 0)} removed={outcome.get('removed', 0)}{extra}{delivered}"
+
+
+def _deliver(db: Session, row: NotificationQueue, now: datetime.datetime, result: dict, payload: str,
+             note: str = "") -> None:
+    """Push one instant row. A row that no device got because the app was open stays unsent."""
+    outcome = _send(db, row.user_id, payload, force=not may_skip_in_foreground(row.category, row.details))
+    if isinstance(outcome, dict) and outcome.get("skipped_foreground") and not outcome.get("sent"):
+        row.sent_at = None
+        row.send_after = now + datetime.timedelta(
+            seconds=max(push.foreground_window_seconds(), FOREGROUND_RETRY_SECONDS)
+        )
+        _log("held", row.category, row.user_id, row.subject_key,
+             f"reason=app_in_foreground until={row.send_after.isoformat()}")
+        return
+    result["instant"] += 1
+    _log("flushed", row.category, row.user_id, row.subject_key, _sent_reason(outcome) + note)
 
 
 def _flush_isolated(db: Session, label: str, user_id: int, step, *args) -> None:
@@ -913,18 +959,15 @@ def _flush_instant(db: Session, row: NotificationQueue, now: datetime.datetime, 
             # This job's items as they were when it finished, but never more than are still waiting.
             kept = (row.details or {}).get("count")
             review_count = min(int(kept), count) if isinstance(kept, int) and kept > 0 else count
-        outcome = _send(db, user_id, build_scans_payload(count + swap_offers_waiting(db, user_id), review_count))
-        result["instant"] += 1
-        _log("flushed", category, user_id, subject, f"{_sent_reason(outcome)} to_review={count}")
+        payload = build_scans_payload(count + swap_offers_waiting(db, user_id), review_count)
+        _deliver(db, row, now, result, payload, note=f" to_review={count}")
     elif category == "wishlist_alerts":
         card = db.query(Card).filter(Card.id == subject.split("card:", 1)[-1]).first()
         if show_details(db, user_id):
             payload = build_wishlist_alert_payload(row.details, card.name if card else "")
         else:
             payload = build_wishlist_alert_payload(None, hide_card=True)
-        outcome = _send(db, user_id, payload)
-        result["instant"] += 1
-        _log("flushed", category, user_id, subject, _sent_reason(outcome))
+        _deliver(db, row, now, result, payload)
     elif category == "badges":
         achievement_id = subject.split("badge:", 1)[-1]
         pending = db.query(UserAchievement).filter_by(
@@ -934,14 +977,10 @@ def _flush_instant(db: Session, row: NotificationQueue, now: datetime.datetime, 
             _log("skipped", category, user_id, subject, "reason=sheet_already_seen")
             return
         badge_id = (row.details or {}).get("badge_id") or achievement_id
-        outcome = _send(db, user_id, build_badge_payload(badge_id if show_details(db, user_id) else None))
-        result["instant"] += 1
-        _log("flushed", category, user_id, subject, _sent_reason(outcome))
+        _deliver(db, row, now, result, build_badge_payload(badge_id if show_details(db, user_id) else None))
     elif category == "goal_milestones":
         details = row.details or {}
-        outcome = _send(db, user_id, build_goal_payload(details, show_details(db, user_id)))
-        result["instant"] += 1
-        _log("flushed", category, user_id, subject, _sent_reason(outcome))
+        _deliver(db, row, now, result, build_goal_payload(details, show_details(db, user_id)))
     elif category == "swap_offers":
         from services.social_feature import social_enabled
 
@@ -952,32 +991,24 @@ def _flush_instant(db: Session, row: NotificationQueue, now: datetime.datetime, 
             _log("skipped", category, user_id, subject, "reason=offer_moved_on")
             return
         payload = build_swap_payload(row.details, show_details(db, user_id), icon_number(db, user_id))
-        outcome = _send(db, user_id, payload)
-        result["instant"] += 1
-        _log("flushed", category, user_id, subject, _sent_reason(outcome))
+        _deliver(db, row, now, result, payload)
     elif category == "announcements":
         payload = build_announcement_payload(row.details)
         if payload is None:
             _log("skipped", category, user_id, subject, "reason=no_text")
             return
-        outcome = _send(db, user_id, payload)
+        _deliver(db, row, now, result, payload)
         _send_announcement_telegram(db, user_id, row.details)
-        result["instant"] += 1
-        _log("flushed", category, user_id, subject, _sent_reason(outcome))
     elif category == "weekly_recap":
         from services.recap import build_recap_push
 
         title, body = build_recap_push(row.details if show_details(db, user_id) else None)
-        outcome = _send(db, user_id, push.encode_payload_fitted(title, body, CATEGORIES[category].navigate))
-        result["instant"] += 1
-        _log("flushed", category, user_id, subject, _sent_reason(outcome))
+        _deliver(db, row, now, result, push.encode_payload_fitted(title, body, CATEGORIES[category].navigate))
     elif category == "wrapped":
         from services.recap import build_wrapped_push
 
         title, body, navigate = build_wrapped_push(subject, row.details if show_details(db, user_id) else None)
-        outcome = _send(db, user_id, push.encode_payload_fitted(title, body, navigate))
-        result["instant"] += 1
-        _log("flushed", category, user_id, subject, _sent_reason(outcome))
+        _deliver(db, row, now, result, push.encode_payload_fitted(title, body, navigate))
 
 
 def _send_announcement_telegram(db: Session, user_id: int, details: dict | None) -> None:

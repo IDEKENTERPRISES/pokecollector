@@ -564,7 +564,7 @@ class NotificationTests(SwapBase):
     def test_flush_sends_with_details_switch_and_icon_number(self):
         self.propose()
         sent = []
-        with patch.object(notifications, "_send", side_effect=lambda db, uid, payload: sent.append((uid, json.loads(payload))) or {"sent": 1, "removed": 0}):
+        with patch.object(notifications, "_send", side_effect=lambda db, uid, payload, force=True: sent.append((uid, json.loads(payload))) or {"sent": 1, "removed": 0}):
             notifications.flush_due(self.db, now=NEXT_NOON)
         self.assertEqual([uid for uid, _ in sent], [self.misty.id])
         payload = sent[0][1]
@@ -578,7 +578,7 @@ class NotificationTests(SwapBase):
         offer = self.propose()
         self.act(self.misty, offer["id"], "accept")
         sent.clear()
-        with patch.object(notifications, "_send", side_effect=lambda db, uid, payload: sent.append((uid, json.loads(payload))) or {"sent": 1, "removed": 0}):
+        with patch.object(notifications, "_send", side_effect=lambda db, uid, payload, force=True: sent.append((uid, json.loads(payload))) or {"sent": 1, "removed": 0}):
             notifications.flush_due(self.db, now=NEXT_NOON)
         for_ash = [p for uid, p in sent if uid == self.ash.id]
         self.assertEqual([p["notification"]["body"] for p in for_ash], ["Your swap offer was accepted"])
@@ -670,7 +670,7 @@ class PushTextTests(SwapBase):
         rows = self.queue(self.ash)
         self.assertEqual([(r.subject_key, r.details["kind"]) for r in rows], [(f"swap:{offer['id']}:r1:declined", "declined")])
         sent = []
-        with patch.object(notifications, "_send", side_effect=lambda db, uid, payload: sent.append((uid, json.loads(payload))) or {"sent": 1, "removed": 0}):
+        with patch.object(notifications, "_send", side_effect=lambda db, uid, payload, force=True: sent.append((uid, json.loads(payload))) or {"sent": 1, "removed": 0}):
             notifications.flush_due(self.db, now=NEXT_NOON)
         payload = next(p for uid, p in sent if uid == self.ash.id)
         self.assertEqual(payload["notification"]["title"], "Swap declined")
@@ -1000,7 +1000,7 @@ class IconNumberTests(SwapBase):
         notifications.notify_scans_ready(self.db, self.misty.id, job.id, count=1)
         self.db.commit()
         sent = []
-        with patch.object(notifications, "_send", side_effect=lambda db, uid, payload: sent.append((uid, json.loads(payload))) or {"sent": 1, "removed": 0}):
+        with patch.object(notifications, "_send", side_effect=lambda db, uid, payload, force=True: sent.append((uid, json.loads(payload))) or {"sent": 1, "removed": 0}):
             notifications.flush_due(self.db, now=NEXT_NOON)
         scans = [p for uid, p in sent if uid == self.misty.id and "scan" in p["notification"]["body"].lower()]
         self.assertEqual(scans[0]["app_badge"], 2)

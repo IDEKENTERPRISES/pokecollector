@@ -60,6 +60,32 @@ describe('presence heartbeat', () => {
     expect(bodies()).toEqual(['foreground', 'background'])
   })
 
+  it.each([
+    ['visibilitychange', (doc) => { doc.visibilityState = 'hidden'; doc.fire('visibilitychange') }],
+    ['pagehide', (_doc, win) => { win.fire('pagehide') }],
+  ])('sends the background report inside the %s handler, before anything is awaited', async (_name, hide) => {
+    startPresence(doc, win)
+    await flush()
+    getCurrentSubscription.mockReturnValue(new Promise(() => {})) // a suspended page never gets its answer
+    globalThis.fetch.mockClear()
+    hide(doc, win)
+    expect(bodies()).toEqual(['background'])
+    expect(globalThis.fetch.mock.calls[0][1].keepalive).toBe(true)
+  })
+
+  it('drops a foreground report whose lookup finishes after the page was hidden', async () => {
+    startPresence(doc, win)
+    await flush()
+    let answer
+    getCurrentSubscription.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    await vi.advanceTimersByTimeAsync(HEARTBEAT_INTERVAL_MS)
+    doc.visibilityState = 'hidden'
+    doc.fire('visibilitychange')
+    answer({ endpoint: 'https://web.push.apple.com/abc' })
+    await flush()
+    expect(bodies()).toEqual(['foreground', 'background'])
+  })
+
   it('starts again when the page becomes visible', async () => {
     doc.visibilityState = 'hidden'
     startPresence(doc, win)
