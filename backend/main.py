@@ -1,4 +1,5 @@
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from contextlib import asynccontextmanager
@@ -12,6 +13,7 @@ from pathlib import Path
 
 from services.request_origin import allowed_origins_from_env, is_cross_site_unauthenticated_write
 from services.client_ip import client_ip
+from services.validation_errors import request_validation_exception_handler
 from services.api_info import API_FEATURES, API_LEVEL
 
 logging.basicConfig(
@@ -129,6 +131,7 @@ app = FastAPI(
 
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_exception_handler(RequestValidationError, request_validation_exception_handler)
 app.add_middleware(SlowAPIMiddleware)
 
 

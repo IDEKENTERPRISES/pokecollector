@@ -29,6 +29,15 @@ class _EmptyQuery:
     def first(self):
         return None
 
+    def one(self):
+        return None
+
+    def with_for_update(self, *args, **kwargs):
+        return self
+
+    def populate_existing(self):
+        return self
+
 
 class _FakeCollectionDb:
     def __init__(self):
@@ -39,6 +48,9 @@ class _FakeCollectionDb:
 
     def add(self, item):
         self.added.append(item)
+
+    def flush(self):
+        pass
 
     def commit(self):
         pass

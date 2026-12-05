@@ -26,6 +26,7 @@ from services.binder_allocations import (
     lock_user_card_allocations,
 )
 from services.digital_sets import digital_sets_enabled
+from services.money import MAX_MONEY, stored_money
 from services.standard_legality import is_standard_legal_card, is_standard_regulation_mark
 from services.tcgdex_languages import SUPPORTED_TCGDEX_LANGUAGES, has_lang_suffix, is_supported_tcgdex_language, normalize_tcgdex_language
 from services.collection_csv import collection_import_key, is_valid_collection_purchase_price, merge_collection_import_item
@@ -318,8 +319,6 @@ def _upsert_collection_item(
     """Stage one collection add and return its action and database row."""
     item_lang = _collection_item_language(item.card_id, item.lang)
     item_variant = _normalize_collection_variant(item.variant)
-    requested_tags = _resolve_printing_detail_tags(db, current_user, item.printing_details)
-    requested_tag_keys = printing_detail_keys(requested_tags)
 
     if item.card_id.startswith("custom-"):
         effective_card_id = item.card_id
@@ -338,6 +337,17 @@ def _upsert_collection_item(
         elif db.query(Card.id).filter(Card.id == effective_card_id).first() is None:
             raise HTTPException(status_code=404, detail="Card is no longer available locally.")
 
+    # Taken after the card lookup above (which may commit) and held until the
+    # caller commits, so concurrent adds cannot both create a row or both write
+    # the same quantity. It must precede the tag inserts: they hold a key lock
+    # on the user row, and two adds upgrading from that would deadlock.
+    lock_user_card_allocations(db, current_user.id)
+    # Sessions do not autoflush: write earlier rows of this transaction first so
+    # re-reading below cannot discard them.
+    db.flush()
+    requested_tags = _resolve_printing_detail_tags(db, current_user, item.printing_details)
+    requested_tag_keys = printing_detail_keys(requested_tags)
+
     candidates_query = db.query(CollectionItem).filter(
         CollectionItem.card_id == effective_card_id,
         CollectionItem.variant == item_variant,
@@ -345,7 +355,7 @@ def _upsert_collection_item(
         CollectionItem.condition == item.condition,
         CollectionItem.purchase_price == item.purchase_price,
         CollectionItem.user_id == current_user.id,
-    )
+    ).populate_existing().with_for_update(of=CollectionItem)
     if requested_tag_keys:
         candidates = candidates_query.all()
         existing = next(
@@ -528,7 +538,7 @@ def _parse_import_row(row: dict, row_number: int) -> CollectionItemCreate:
         except ValueError as exc:
             raise ValueError("purchase_price must be a number") from exc
         if not is_valid_collection_purchase_price(purchase_price):
-            raise ValueError("purchase_price must be a finite, non-negative number")
+            raise ValueError(f"purchase_price must be a number from 0 to {int(MAX_MONEY)}")
 
     printing_details = parse_printing_details_csv(row.get("printing_details"))
 
@@ -1225,7 +1235,7 @@ def get_collection_stats(
         if item.card
     )
     total_cost = sum(
-        (item.purchase_price or 0) * item.quantity
+        stored_money(item.purchase_price) * item.quantity
         for item in items
     )
 

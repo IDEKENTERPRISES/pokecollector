@@ -16,6 +16,7 @@ from models import (
 )
 from services.card_values import effective_market_price, normalize_price_field
 from services.card_visibility import visible_card_filter
+from services.money import finite_or_zero, stored_money
 from services.product_ledger import product_effective_value, product_lifecycle_status
 
 
@@ -88,10 +89,10 @@ def portfolio_snapshot_payload(snapshot) -> dict:
     """Serialize legacy and current snapshots without rewriting old history."""
     calculation_version = int(getattr(snapshot, "calculation_version", 1) or 1)
     is_legacy = calculation_version < PORTFOLIO_CALCULATION_VERSION
-    total_value = float(getattr(snapshot, "total_value", 0) or 0)
-    total_cost = float(getattr(snapshot, "total_cost", 0) or 0)
+    total_value = finite_or_zero(getattr(snapshot, "total_value", 0))
+    total_cost = finite_or_zero(getattr(snapshot, "total_cost", 0))
     stored_pnl = getattr(snapshot, "total_pnl", None)
-    total_pnl = total_value - total_cost if is_legacy or stored_pnl is None else float(stored_pnl)
+    total_pnl = total_value - total_cost if is_legacy or stored_pnl is None else finite_or_zero(stored_pnl)
     return {
         "date": snapshot.date.isoformat(),
         "value": round(total_value, 2),
@@ -100,14 +101,14 @@ def portfolio_snapshot_payload(snapshot) -> dict:
         "cards": int(getattr(snapshot, "total_cards", 0) or 0),
         "calculation_version": calculation_version,
         "legacy": is_legacy,
-        "cards_value": None if is_legacy else round(float(snapshot.cards_value or 0), 2),
-        "products_value": None if is_legacy else round(float(snapshot.products_value or 0), 2),
-        "cards_cost": None if is_legacy else round(float(snapshot.cards_cost or 0), 2),
-        "products_cost": None if is_legacy else round(float(snapshot.products_cost or 0), 2),
-        "performance_cost_basis": None if is_legacy else round(float(snapshot.performance_cost_basis or 0), 2),
-        "realized_value": None if is_legacy else round(float(snapshot.realized_value or 0), 2),
-        "unrealized_pnl": None if is_legacy else round(float(snapshot.unrealized_pnl or 0), 2),
-        "realized_pnl": None if is_legacy else round(float(snapshot.realized_pnl or 0), 2),
+        "cards_value": None if is_legacy else round(finite_or_zero(snapshot.cards_value), 2),
+        "products_value": None if is_legacy else round(finite_or_zero(snapshot.products_value), 2),
+        "cards_cost": None if is_legacy else round(finite_or_zero(snapshot.cards_cost), 2),
+        "products_cost": None if is_legacy else round(finite_or_zero(snapshot.products_cost), 2),
+        "performance_cost_basis": None if is_legacy else round(finite_or_zero(snapshot.performance_cost_basis), 2),
+        "realized_value": None if is_legacy else round(finite_or_zero(snapshot.realized_value), 2),
+        "unrealized_pnl": None if is_legacy else round(finite_or_zero(snapshot.unrealized_pnl), 2),
+        "realized_pnl": None if is_legacy else round(finite_or_zero(snapshot.realized_pnl), 2),
         "product_value_fallback_count": None if is_legacy else int(snapshot.product_value_fallback_count or 0),
     }
 
@@ -176,7 +177,7 @@ def calculate_portfolio_valuation(
         quantity = max(int(item.quantity or 0), 0)
         linked_quantity = min(active_linked_quantity_by_collection_item.get(item.id, 0), quantity)
         standalone_quantity = quantity - linked_quantity
-        card_cost_basis += float(item.purchase_price or 0) * standalone_quantity
+        card_cost_basis += stored_money(item.purchase_price) * standalone_quantity
 
     product_value = 0.0
     product_cost_basis = 0.0
@@ -190,7 +191,7 @@ def calculate_portfolio_valuation(
     product_card_realized_gains = 0.0
 
     for product in products:
-        purchase_price = float(product.purchase_price or 0)
+        purchase_price = stored_money(product.purchase_price)
         performance_product_cost += purchase_price
         linked_entries = product_cards_by_product.get(product.id, [])
         flat_entries = flat_entries_by_product.get(product.id, [])
@@ -211,7 +212,7 @@ def calculate_portfolio_valuation(
             continue
 
         if lifecycle_status == "sold":
-            sold_price = float(product.sold_price or 0)
+            sold_price = stored_money(product.sold_price)
             product_returns += sold_price
             realized_value += sold_price
             products_sold_cost += purchase_price
@@ -230,7 +231,7 @@ def calculate_portfolio_valuation(
         if current_value is None:
             current_value = purchase_price
             product_value_fallback_count += 1
-        current_value = float(current_value or 0)
+        current_value = stored_money(current_value)
         product_value += current_value
         product_returns += current_value
         product_cost_basis += purchase_price
