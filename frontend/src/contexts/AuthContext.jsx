@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import { getAuthMode, getMe, logoutSession } from '../api/client'
 import { AUTH_SNAPSHOT_TIMEOUT_MS, AUTH_STARTUP_TIMEOUT_MS, authRetryDelay, loadAuthState, withStartupDeadline } from './authBootstrap'
 import { clearSettingsCache } from '../offline/settingsCache'
+import { clearExpiredSession, storedUserId } from '../offline/sessionExpiry'
 import { clearUserStorageKeys } from '../offline/sessionCleanup'
 import { clearAuthSnapshot, readAuthSnapshot, writeAuthSnapshot } from '../offline/authSnapshot'
 import { readPwaFlags } from '../pwa/flags'
@@ -43,13 +44,15 @@ export function AuthProvider({ children }) {
         setModeLocked(result.modeLocked)
         setUser(result.user)
 
+        const expiredUserId = result.clearSession ? storedUserId() : null
         if (result.clearToken) localStorage.removeItem('token')
 
         if (result.clearSession || !result.user) {
           localStorage.removeItem('user')
           if (result.clearSession) {
-            clearAuthSnapshot()
-            clearSettingsCache()
+            // No listeners: nothing is running for a user yet, and the page is not reloaded here.
+            await clearExpiredSession({ userId: expiredUserId, listeners: [] })
+            if (cancelled) return
           }
         } else {
           localStorage.setItem('user', JSON.stringify(result.user))

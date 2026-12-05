@@ -21,6 +21,7 @@ import {
 import { CardDisplay, withCollectionItemState } from '../card-system'
 import CardSelectionQuantityModal from '../card-system/CardSelectionQuantityModal'
 import { CollectionCardDisplay } from '../CollectionCardImage'
+import LoadError from '../LoadError'
 
 const PAGE_SIZE = 24
 const CONDITIONS = ['Mint', 'NM', 'LP', 'MP', 'HP']
@@ -80,6 +81,8 @@ export default function CardListPicker({
   open,
   title,
   collection = [],
+  collectionFailed = false,
+  onRetryCollection,
   existingCardIds = [],
   unavailableCollectionItemIds = [],
   maxQuantityById = {},
@@ -123,7 +126,7 @@ export default function CardListPicker({
   const selectedIds = useMemo(() => new Set(Object.keys(selectedItems)), [selectedItems])
   const debouncedSearch = useDebouncedValue(search.trim(), 300)
 
-  const { data: catalogData, isFetching: catalogLoading } = useQuery({
+  const { data: catalogData, isFetching: catalogLoading, isError: catalogError, refetch: refetchCatalog } = useQuery({
     queryKey: ['card-list-picker-catalog', debouncedSearch, visibleCount],
     queryFn: () => searchCards({ name: debouncedSearch, lang: 'all', page: 1, page_size: visibleCount }).then(response => response.data),
     enabled: open && allowCatalog && source === 'catalog' && debouncedSearch.length >= 2,
@@ -146,6 +149,8 @@ export default function CardListPicker({
   const hasMore = source === 'catalog'
     ? catalogCards.length < totalCatalogCards
     : displayedOwnedItems.length < filteredOwnedItems.length
+  const catalogFailed = source === 'catalog' && debouncedSearch.length >= 2 && catalogError && !catalogData
+  const ownedFailed = source === 'owned' && collectionFailed
   const hasFilters = Boolean(search || type || set || language || variant || condition)
 
   const clearSelection = () => setSelectedItems({})
@@ -279,8 +284,10 @@ export default function CardListPicker({
               })}
               {catalogLoading && <p className="col-span-full py-8 text-center text-xs text-text-muted">{t('common.loading')}</p>}
               {!catalogLoading && source === 'catalog' && debouncedSearch.length < 2 && <p className="col-span-full py-8 text-center text-xs text-text-muted">{t('cardListPicker.searchAllHint')}</p>}
-              {!catalogLoading && source === 'catalog' && debouncedSearch.length >= 2 && catalogCards.length === 0 && <p className="col-span-full py-8 text-center text-xs text-text-muted">{t('cardListPicker.noCatalogCards')}</p>}
-              {source === 'owned' && filteredOwnedItems.length === 0 && <p className="col-span-full py-8 text-center text-xs text-text-muted">{t('cardListPicker.noOwnedCards')}</p>}
+              {!catalogLoading && catalogFailed && <LoadError className="col-span-full" message={t('cardListPicker.loadFailed')} onRetry={() => refetchCatalog()} t={t} />}
+              {ownedFailed && <LoadError className="col-span-full" message={t('cardListPicker.ownedLoadFailed')} onRetry={onRetryCollection} t={t} />}
+              {!catalogLoading && !catalogFailed && source === 'catalog' && debouncedSearch.length >= 2 && catalogCards.length === 0 && <p className="col-span-full py-8 text-center text-xs text-text-muted">{t('cardListPicker.noCatalogCards')}</p>}
+              {source === 'owned' && !ownedFailed && filteredOwnedItems.length === 0 && <p className="col-span-full py-8 text-center text-xs text-text-muted">{t('cardListPicker.noOwnedCards')}</p>}
             </div>
             {hasMore && <div className="flex justify-center py-4"><button type="button" className="btn-secondary" onClick={() => setVisibleCount(current => current + PAGE_SIZE)}>{t('common.more')}</button></div>}
           </div>

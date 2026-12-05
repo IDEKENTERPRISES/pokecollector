@@ -214,6 +214,7 @@ const ko = {
 
   // Collection
   collection: {
+    userLoadFailed: '이 컬렉션을 불러올 수 없습니다.',
     title: '컬렉션',
     userCollection: '컬렉션',
     empty: '이 컬렉션에 카드가 없습니다',
@@ -363,6 +364,7 @@ const ko = {
 
   // Wishlist
   wishlist: {
+    loadFailed: '위시리스트를 불러올 수 없습니다.',
     title: '위시리스트',
     subtitle: '원하는 카드 · Telegram 알림용 가격 알림 설정',
     empty: '위시리스트가 비어 있습니다',
@@ -1210,6 +1212,10 @@ const ko = {
     traderDesc: '상품 10개를 판매하세요',
     rareFinder: '희귀 카드 발견자',
     rareFinderDesc: 'Illustration Rare 카드를 보유하세요',
+  },
+  cardListPicker: {
+    loadFailed: '카드를 불러올 수 없습니다.',
+    ownedLoadFailed: '내 카드를 불러올 수 없습니다.',
   },
 }
 

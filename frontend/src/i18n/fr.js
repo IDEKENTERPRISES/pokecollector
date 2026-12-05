@@ -212,6 +212,7 @@ const fr = {
 
   // Collection
   collection: {
+    userLoadFailed: 'Impossible de charger cette collection.',
     title: 'Collection',
     userCollection: 'Collection',
     empty: 'Aucune carte dans cette collection',
@@ -361,6 +362,7 @@ const fr = {
 
   // Wishlist
   wishlist: {
+    loadFailed: 'Impossible de charger votre liste de souhaits.',
     title: 'Liste de souhaits',
     subtitle: 'Les cartes que vous voulez · Définissez des alertes de prix pour Telegram',
     empty: 'Votre liste de souhaits est vide',
@@ -1207,6 +1209,10 @@ const fr = {
     traderDesc: 'Vendez 10 produits',
     rareFinder: 'Chercheur Rare',
     rareFinderDesc: 'Possédez une carte Illustration Rare',
+  },
+  cardListPicker: {
+    loadFailed: 'Impossible de charger les cartes.',
+    ownedLoadFailed: 'Impossible de charger vos cartes.',
   },
 }
 

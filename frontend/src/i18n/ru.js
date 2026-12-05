@@ -214,6 +214,7 @@ const ru = {
 
   // Collection
   collection: {
+    userLoadFailed: 'Не удалось загрузить эту коллекцию.',
     title: 'Коллекция',
     userCollection: 'Коллекция',
     empty: 'В этой коллекции нет карт',
@@ -363,6 +364,7 @@ const ru = {
 
   // Wishlist
   wishlist: {
+    loadFailed: 'Не удалось загрузить список желаний.',
     title: 'Список желаний',
     subtitle: 'Карты, которые вы хотите · Настройте ценовые оповещения для Telegram',
     empty: 'Ваш список желаний пуст',
@@ -1210,6 +1212,10 @@ const ru = {
     traderDesc: 'Продайте 10 товаров',
     rareFinder: 'Искатель редкостей',
     rareFinderDesc: 'Иметь карту Illustration Rare',
+  },
+  cardListPicker: {
+    loadFailed: 'Не удалось загрузить карты.',
+    ownedLoadFailed: 'Не удалось загрузить ваши карты.',
   },
 }
 

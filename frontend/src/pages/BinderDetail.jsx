@@ -135,7 +135,7 @@ export default function BinderDetail() {
   const isCollection = binderType === 'collection'
   const availableCollectionItemQuantities = data?.available_collection_item_quantities || {}
 
-  const { data: collectionData } = useQuery({
+  const { data: collectionData, isError: collectionError, refetch: refetchCollection } = useQuery({
     queryKey: ['collection'],
     queryFn: () => getCollection({}).then(r => r.data),
     enabled: Boolean(binder),
@@ -666,6 +666,8 @@ export default function BinderDetail() {
         open={showSearch}
         title={isWishlist ? t('binderTypes.addAnyCard') : t('binderTypes.addFromCollection')}
         collection={collectionData || []}
+        collectionFailed={collectionError && !collectionData}
+        onRetryCollection={() => refetchCollection()}
         existingCardIds={cards.map(card => card.id)}
         unavailableCollectionItemIds={unavailableCollectionItemIds}
         maxQuantityById={availableCollectionItemQuantities}

@@ -212,6 +212,7 @@ const th = {
 
   // Collection
   collection: {
+    userLoadFailed: 'ไม่สามารถโหลดคอลเลกชันนี้',
     title: 'คอลเลกชัน',
     userCollection: 'คอลเลกชัน',
     empty: 'ไม่มีการ์ดในคอลเลกชันนี้',
@@ -361,6 +362,7 @@ const th = {
 
   // Wishlist
   wishlist: {
+    loadFailed: 'ไม่สามารถโหลดรายการที่อยากได้ของคุณ',
     title: 'รายการที่อยากได้',
     subtitle: 'การ์ดที่คุณต้องการ · ตั้งแจ้งเตือนราคาสำหรับ Telegram',
     empty: 'รายการที่อยากได้ว่างเปล่า',
@@ -1208,6 +1210,10 @@ const th = {
     traderDesc: 'ขายสินค้า 10 ชิ้น',
     rareFinder: 'นักค้นหาของหายาก',
     rareFinderDesc: 'มีการ์ด Illustration Rare',
+  },
+  cardListPicker: {
+    loadFailed: 'ไม่สามารถโหลดการ์ด',
+    ownedLoadFailed: 'ไม่สามารถโหลดการ์ดของคุณ',
   },
 }
 

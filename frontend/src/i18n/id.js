@@ -215,6 +215,7 @@ const id = {
 
   // Collection
   collection: {
+    userLoadFailed: 'Koleksi ini tidak dapat dimuat.',
     title: 'Koleksi',
     userCollection: 'Koleksi',
     empty: 'Tidak ada kartu dalam koleksi ini',
@@ -364,6 +365,7 @@ const id = {
 
   // Wishlist
   wishlist: {
+    loadFailed: 'Daftar keinginanmu tidak dapat dimuat.',
     title: 'Wishlist',
     subtitle: 'Kartu yang Anda inginkan · Atur peringatan harga untuk notifikasi Telegram',
     empty: 'Wishlist Anda kosong',
@@ -1211,6 +1213,10 @@ const id = {
     traderDesc: 'Jual 10 produk',
     rareFinder: 'Pemburu Rare',
     rareFinderDesc: 'Miliki kartu Illustration Rare',
+  },
+  cardListPicker: {
+    loadFailed: 'Kartu tidak dapat dimuat.',
+    ownedLoadFailed: 'Kartumu tidak dapat dimuat.',
   },
 }
 

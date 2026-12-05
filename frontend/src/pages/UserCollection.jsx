@@ -15,6 +15,7 @@ import { useDynamicFilterUrlState } from '../hooks/useDynamicFilterUrlState'
 import PrintingDetailBadges from '../components/PrintingDetailBadges'
 import { useNavBar } from '../navigation/useNavBar'
 import { countLabel } from './socialParts'
+import LoadError from '../components/LoadError'
 
 const USER_COLLECTION_FILTER_DEFINITIONS = {
   filterRarity: { param: 'rarity', default: '' },
@@ -23,6 +24,7 @@ const USER_COLLECTION_FILTER_DEFINITIONS = {
 }
 
 const NAV_BAR = {}
+const NO_ITEMS = []
 
 export default function UserCollection() {
   const { userId } = useParams()
@@ -41,10 +43,12 @@ export default function UserCollection() {
   } = useDynamicFilterUrlState(USER_COLLECTION_FILTER_DEFINITIONS)
   const { filterRarity, filterVariant, filterLang } = filters
 
-  const { data: items = [], isLoading } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['user-collection', userId, pricePrimaryField],
     queryFn: () => getUserCollection(userId, { price_field: pricePrimaryField }),
   })
+  const items = data || NO_ITEMS
+  const loadFailed = isError && !data
 
   const rarities = useMemo(() => {
     const all = new Set()
@@ -61,13 +65,13 @@ export default function UserCollection() {
   const hasMixedLanguages = visibleLanguageCodes.length > 1
 
   useEffect(() => {
-    if (!isLoading && filterLang && !visibleLanguageCodes.includes(filterLang)) {
+    if (data && filterLang && !visibleLanguageCodes.includes(filterLang)) {
       replaceFilters({
         ...filters,
         filterLang: '',
       })
     }
-  }, [filterLang, filters, isLoading, replaceFilters, visibleLanguageCodes])
+  }, [data, filterLang, filters, replaceFilters, visibleLanguageCodes])
 
   const variants = useMemo(() => {
     const all = new Set()
@@ -116,9 +120,11 @@ export default function UserCollection() {
         <div className="relative flex items-center gap-3">
           <div className="flex-1">
             <h1 className="text-title-3 font-display font-bold text-text-primary">{t('collection.userCollection')}</h1>
-            <p className="text-footnote text-text-secondary">
-              {countLabel(t, 'leaderboard.cardCount', totalCards)} · <span className="font-semibold text-yellow">{formatPrice(totalValue)}</span>
-            </p>
+            {!loadFailed && (
+              <p className="text-footnote text-text-secondary">
+                {countLabel(t, 'leaderboard.cardCount', totalCards)} · <span className="font-semibold text-yellow">{formatPrice(totalValue)}</span>
+              </p>
+            )}
           </div>
         </div>
 
@@ -218,6 +224,8 @@ export default function UserCollection() {
         <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-3">
           {[...Array(12)].map((_, i) => <div key={i} className="skeleton aspect-[2.5/3.5] rounded-xl" />)}
         </div>
+      ) : loadFailed ? (
+        <LoadError message={t('collection.userLoadFailed')} onRetry={() => refetch()} t={t} />
       ) : filtered.length === 0 ? (
         <div className="card text-center py-12 text-text-muted">{t('collection.empty')}</div>
       ) : (
