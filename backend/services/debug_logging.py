@@ -10,6 +10,15 @@ _previous_root_level: int | None = None
 _previous_handler_levels: dict[int, int] = {}
 
 
+def quiet_http_client_loggers() -> None:
+    """Keep outgoing request URLs out of the logs: some carry credentials in the path.
+
+    A level set on these loggers also holds while debug logging lowers the root level.
+    """
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
 def _get_handler() -> RotatingFileHandler | None:
     root = logging.getLogger()
     for handler in root.handlers:

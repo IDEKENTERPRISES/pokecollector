@@ -46,6 +46,8 @@ from urllib.parse import quote
 
 import httpx
 
+from services.csv_safety import escape_csv_row
+
 TCGDEX_BASE = "https://api.tcgdex.net/v2"
 MAX_WORKERS = 4
 CAUSES = (
@@ -381,7 +383,9 @@ def write_csv(audit: Audit, out_dir: Path) -> Path:
         writer = csv.writer(handle)
         writer.writerow(["cause", "lang", "kind", "id", "origin", "status", "url", "note"])
         for row in sorted(audit.rows, key=lambda r: (r.cause, r.lang, r.kind, r.id)):
-            writer.writerow([row.cause, row.lang, row.kind, row.id, row.origin, row.status or "", row.url, row.note])
+            writer.writerow(escape_csv_row(
+                [row.cause, row.lang, row.kind, row.id, row.origin, row.status or "", row.url, row.note]
+            ))
     return path
 
 

@@ -24,6 +24,10 @@ test('security header snippet carries the CSP with script-src self', () => {
   }
 });
 
+test('the app may only connect to its own origin', () => {
+  assert.match(snippet, /connect-src 'self'[;"]/);
+});
+
 test('nginx.conf includes the snippet at server level and moved the inline headers', () => {
   const serverLevel = conf.split(/^\s{4}location\s/m)[0];
   assert.match(serverLevel, INCLUDE);
