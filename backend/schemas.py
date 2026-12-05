@@ -1,7 +1,11 @@
 from pydantic import BaseModel, Field, model_validator
-from typing import Optional, List, Any, Literal, Dict
+from typing import Annotated, Optional, List, Any, Literal, Dict
 from datetime import datetime, date
 from services.collection_variants import CollectionVariant
+from services.money import MAX_MONEY
+
+# A user-entered amount in a request body: finite, zero or more, bounded.
+Money = Annotated[float, Field(ge=0, le=MAX_MONEY, allow_inf_nan=False)]
 
 
 class SetBase(BaseModel):
@@ -158,7 +162,7 @@ class CollectionItemCreate(BaseModel):
     condition: str = "NM"
     variant: CollectionVariant = CollectionVariant.NORMAL
     printing_details: List[str] = Field(default_factory=list, max_length=10)
-    purchase_price: Optional[float] = None
+    purchase_price: Optional[Money] = None
     lang: str = "en"  # fixed TCGdex language of this card item
 
 
@@ -167,7 +171,7 @@ class CollectionItemUpdate(BaseModel):
     condition: Optional[str] = None
     variant: Optional[CollectionVariant] = None
     printing_details: Optional[List[str]] = Field(default=None, max_length=10)
-    purchase_price: Optional[float] = None
+    purchase_price: Optional[Money] = None
     lang: Optional[str] = None
     # Owner-editable acquisition date. Send null to fall back to the date added.
     acquired_at: Optional[datetime] = None
@@ -233,14 +237,14 @@ class CollectionItemResponse(BaseModel):
 class WishlistItemCreate(BaseModel):
     card_id: str
     quantity: int = Field(1, ge=1, le=99)
-    price_alert_above: Optional[float] = None
-    price_alert_below: Optional[float] = None
+    price_alert_above: Optional[Money] = None
+    price_alert_below: Optional[Money] = None
 
 
 class WishlistItemUpdate(BaseModel):
     quantity: Optional[int] = Field(None, ge=1, le=99)
-    price_alert_above: Optional[float] = None
-    price_alert_below: Optional[float] = None
+    price_alert_above: Optional[Money] = None
+    price_alert_below: Optional[Money] = None
 
 
 class WishlistItemResponse(BaseModel):

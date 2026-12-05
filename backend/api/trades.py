@@ -19,12 +19,13 @@ from services.binder_allocations import (
     collection_item_allocated_quantity,
 )
 from services.collection_csv import normalize_collection_variant
+from services.money import MAX_MONEY, is_valid_money
 from services.printing_details import normalize_printing_details
 from services.printing_detail_tags import (
     get_or_create_printing_detail_tags,
     printing_detail_keys,
 )
-from services.product_ledger import finite_non_negative, positive_quantity
+from services.product_ledger import positive_quantity
 from services.tcgdex_languages import is_supported_tcgdex_language, normalize_tcgdex_language
 
 router = APIRouter()
@@ -37,8 +38,8 @@ ALLOWED_CONDITIONS = {"Mint", "NM", "LP", "MP", "HP"}
 def _validate_money(value, field_name: str) -> None:
     if value is None:
         return
-    if not finite_non_negative(value):
-        raise HTTPException(status_code=422, detail=f"{field_name} must be a finite, non-negative number")
+    if not is_valid_money(value):
+        raise HTTPException(status_code=422, detail=f"{field_name} must be a number from 0 to {int(MAX_MONEY)}")
 
 
 def _normalize_lang(lang: str | None) -> str:

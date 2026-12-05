@@ -4,6 +4,7 @@ import os
 from sqlalchemy import create_engine, text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
+from services.money import money_cleanup_statements
 from services.tcgdex_languages import (
     SUPPORTED_TCGDEX_LANGUAGES,
     has_lang_suffix,
@@ -753,6 +754,8 @@ def _run_migrations(conn):
         END$$""",
         # Same column on a database whose users table was created some other way.
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS whats_new_seen VARCHAR(24)",
+        # Amounts stored before they were validated (also covers restored backups).
+        *money_cleanup_statements(),
     ]
     for stmt in migrations:
         try:

@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import Iterable
 
 from services.card_values import effective_market_price, normalize_price_field
+from services.money import is_valid_money, stored_money
 
 
 PRODUCT_LIFECYCLE_STATUSES = {"sealed", "opened", "sold", "review"}
@@ -45,8 +46,8 @@ def positive_quantity(value, maximum: int | None = None) -> bool:
 
 
 def sale_total_is_valid(value) -> bool:
-    """A sale may be zero for giveaways, but must never be negative/NaN/Infinity."""
-    return finite_non_negative(value)
+    """A sale may be zero for giveaways, but must be a valid amount."""
+    return is_valid_money(value)
 
 
 def entry_live_value(entry, price_field: str | None = "price_trend") -> float:
@@ -67,7 +68,7 @@ def entry_realized_value(entry) -> float:
         if getattr(ledger_entry, "entry_type", None) not in {"card_sale", "trade_out"}:
             continue
         value = getattr(ledger_entry, "amount", 0) or 0
-        if finite_non_negative(value):
+        if is_valid_money(value):
             total += float(value)
     return round(total, 2)
 
@@ -94,7 +95,7 @@ def ledger_totals(entries: Iterable, price_field: str | None = "price_trend", fl
         if getattr(ledger_entry, "entry_type", None) not in {"flat_gain", "adjustment"}:
             continue
         value = getattr(ledger_entry, "amount", 0) or 0
-        if finite_non_negative(value):
+        if is_valid_money(value):
             realized_gains += float(value)
 
     live_cards_value = round(live_cards_value, 2)
@@ -148,14 +149,14 @@ def product_effective_value(product, entries: Iterable, price_field: str | None 
     if entry_list or flat_entry_list:
         return totals.dynamic_value, "linked_cards", totals
     if lifecycle_status == "sold":
-        return round(float(getattr(product, "sold_price", 0) or 0), 2), "manual_sold", totals
+        return round(stored_money(getattr(product, "sold_price", 0)), 2), "manual_sold", totals
     if lifecycle_status == "opened":
         return 0.0, "opened_unlinked", totals
     if lifecycle_status == "review":
         return 0.0, "needs_review", totals
     if getattr(product, "current_value", None) is not None:
-        return round(float(product.current_value), 2), "manual_current", totals
+        return round(stored_money(product.current_value), 2), "manual_current", totals
     purchase_price = getattr(product, "purchase_price", None)
-    if finite_non_negative(purchase_price):
+    if is_valid_money(purchase_price):
         return round(float(purchase_price), 2), "purchase_cost_fallback", totals
     return None, "none", totals

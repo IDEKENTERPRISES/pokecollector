@@ -27,6 +27,7 @@ from services.card_values import effective_market_price
 from services.card_visibility import visible_any_card_filter
 from services.delights import DNA_TYPES, _TYPE_ALIASES
 from services.digital_sets import digital_sets_enabled
+from services.money import stored_money
 from services.progress import daily
 from services.progress.evaluator import EVENT_SET_COMPLETED
 from services.progress.streak import compute_streak
@@ -468,7 +469,7 @@ def wrapped(db: Session, user_id: int, year: int, today: datetime.date | None = 
         },
         "products": {
             "count": len(products),
-            "spent": round(sum(float(p.purchase_price or 0) for p in products), 2),
+            "spent": round(sum(stored_money(p.purchase_price) for p in products), 2),
         },
     }
 

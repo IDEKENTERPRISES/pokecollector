@@ -27,10 +27,10 @@ from schemas import (
 from services.card_values import normalize_price_field
 from services.binder_allocations import collection_item_allocated_quantity
 from services.image_url_security import validate_public_https_image_url
+from services.money import MAX_MONEY, is_valid_money
 from services.product_ledger import (
     entry_live_value,
     entry_realized_value,
-    finite_non_negative,
     ledger_totals,
     positive_quantity,
     product_effective_value,
@@ -95,8 +95,8 @@ def _validate_money(value, field_name: str, *, required: bool = False) -> None:
         if required:
             raise HTTPException(status_code=422, detail=f"{field_name} is required")
         return
-    if not finite_non_negative(value):
-        raise HTTPException(status_code=422, detail=f"{field_name} must be a finite, non-negative number")
+    if not is_valid_money(value):
+        raise HTTPException(status_code=422, detail=f"{field_name} must be a number from 0 to {int(MAX_MONEY)}")
 
 
 def _validate_product_payload(product: ProductPurchaseCreate | ProductPurchaseBatchCreate | ProductPurchaseUpdate) -> None:
@@ -953,7 +953,7 @@ def add_product_ledger_entry(
         raise HTTPException(status_code=409, detail="A sold sealed product cannot receive opened-product ledger entries")
     if entry.entry_type != "flat_gain":
         raise HTTPException(status_code=422, detail="entry_type must be flat_gain")
-    if not finite_non_negative(entry.amount):
+    if not is_valid_money(entry.amount):
         raise HTTPException(status_code=422, detail="amount must be a finite, non-negative number")
 
     db.add(ProductLedgerEntry(
