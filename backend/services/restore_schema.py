@@ -1,39 +1,27 @@
-"""Make a restore work when the live database has newer tables than the dump.
+"""Work out what a restore does to live tables that the dump does not hold.
 
 ``pg_dump --clean --if-exists`` drops and recreates the tables it contains. If the live
-database also has tables the dump knows nothing about (created by a newer version of the
-app), and those tables have foreign keys to tables in the dump, PostgreSQL refuses:
+database has other tables with foreign keys to them (a partial "group" backup, or tables
+created by a newer version of the app), PostgreSQL refuses:
 
     cannot drop constraint users_pkey on table users because other objects depend on it
 
-The same happens for a partial (group) backup that holds a table other live tables
-reference. The fix is to drop the dependent tables first, inside the restore transaction,
-and recreate them (empty) from the models once the restore has succeeded.
+The only way to restore such a dump is to drop those dependent tables first, inside the
+restore transaction, and recreate them from the models afterwards. They come back
+**empty**, so this is never done silently: the caller gets the list and must have it
+confirmed by the administrator.
 
-Everything here only reads the dump and the catalog; the statements it builds come from
-catalog names, quoted as identifiers, never from the text of the uploaded file.
+Everything here only reads the catalog; the statements it builds come from catalog
+names, quoted as identifiers, never from the text of the uploaded file.
 """
 
 from __future__ import annotations
 
-import logging
-import re
 from collections import defaultdict
-from pathlib import Path
+from dataclasses import dataclass, field
 from typing import Iterable
 
-logger = logging.getLogger(__name__)
-
 SCHEMA = "public"
-
-_IDENT = r'(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)'
-_TABLE_REF = rf"(?:(?P<schema>{_IDENT})\s*\.\s*)?(?P<name>{_IDENT})"
-_CREATE_TABLE = re.compile(
-    rf"^\s*CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?{_TABLE_REF}", re.IGNORECASE
-)
-_DROP_TABLE = re.compile(rf"^\s*DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?{_TABLE_REF}", re.IGNORECASE)
-_COPY_START = re.compile(r"^\s*COPY\s+.*\s+FROM\s+stdin\s*;?\s*$", re.IGNORECASE)
-_COPY_END = "\\."
 
 # (child_table, parent_table) for every foreign key between tables in the schema.
 FkEdge = tuple[str, str]
@@ -50,40 +38,31 @@ WHERE con.contype = 'f'
   AND parent_ns.nspname = %s
 """
 
+TABLES_SQL = "SELECT tablename FROM pg_tables WHERE schemaname = %s"
 
-def _unquote(identifier: str) -> str:
-    if identifier.startswith('"'):
-        return identifier[1:-1].replace('""', '"')
-    return identifier.lower()
+# Emptied by every restore anyway (everyone signs in again, queued writes are re-sent),
+# so losing them is not something the administrator has to confirm.
+CLEARED_BY_EVERY_RESTORE = frozenset({"user_sessions", "idempotency_keys"})
+
+# Runs after the dump, in the restore's transaction: sessions that were revoked since the
+# backup was made must not come back with it.
+CLEAR_SESSIONS_SQL = (
+    "DO $$ BEGIN IF to_regclass('public.user_sessions') IS NOT NULL "
+    "THEN DELETE FROM public.user_sessions; END IF; END $$;"
+)
+
+
+@dataclass(frozen=True)
+class RestorePlan:
+    # Live tables outside the dump to drop before it runs (they depend on tables in it).
+    drop_first: list[str] = field(default_factory=list)
+    # Live tables whose rows the restore loses without putting any back.
+    emptied: list[str] = field(default_factory=list)
 
 
 def quote_ident(name: str) -> str:
     """Quote a catalog name as a PostgreSQL identifier."""
     return '"' + name.replace('"', '""') + '"'
-
-
-def parse_dump_tables(path: str | Path) -> set[str]:
-    """Names of the ``public`` tables the dump creates or drops (a streaming line scan)."""
-    tables: set[str] = set()
-    in_copy = False
-    with open(path, "r", encoding="utf-8", errors="replace") as handle:
-        for line in handle:
-            if in_copy:
-                # COPY data rows are arbitrary text; only the terminator matters.
-                if line.rstrip("\r\n") == _COPY_END:
-                    in_copy = False
-                continue
-            if _COPY_START.match(line):
-                in_copy = True
-                continue
-            match = _CREATE_TABLE.match(line) or _DROP_TABLE.match(line)
-            if not match:
-                continue
-            schema = match.group("schema")
-            if schema is not None and _unquote(schema) != SCHEMA:
-                continue
-            tables.add(_unquote(match.group("name")))
-    return tables
 
 
 def compute_dependent_tables(dump_tables: Iterable[str], fk_edges: Iterable[FkEdge]) -> list[str]:
@@ -115,8 +94,8 @@ def build_drop_sql(tables: Iterable[str]) -> str | None:
     return f"DROP TABLE IF EXISTS {targets} CASCADE;"
 
 
-def fetch_fk_edges(params: dict) -> list[FkEdge]:
-    """Read the live foreign keys between ``public`` tables (read-only)."""
+def fetch_catalog(params: dict) -> tuple[list[str], list[FkEdge]]:
+    """The live ``public`` tables and the foreign keys between them (read-only)."""
     import psycopg2
 
     connection = psycopg2.connect(
@@ -130,40 +109,36 @@ def fetch_fk_edges(params: dict) -> list[FkEdge]:
     try:
         connection.set_session(readonly=True, autocommit=True)
         with connection.cursor() as cursor:
+            cursor.execute(TABLES_SQL, (SCHEMA,))
+            tables = [name for (name,) in cursor.fetchall()]
             cursor.execute(FK_EDGES_SQL, (SCHEMA, SCHEMA))
-            return [(child, parent) for child, parent in cursor.fetchall()]
+            return tables, [(child, parent) for child, parent in cursor.fetchall()]
     finally:
         connection.close()
 
 
-def plan_restore_drops(dump_path: str | Path, params: dict, fetch_edges=None) -> list[str]:
-    """The live tables that must be dropped so the dump can replace the tables it holds.
+def plan_restore(created: Iterable[str], dropped: Iterable[str], params: dict, fetch=None) -> RestorePlan:
+    """What restoring a dump that creates ``created`` and drops ``dropped`` would do.
 
-    Best effort: if the catalog cannot be read the restore proceeds exactly as before
-    (and fails with PostgreSQL's own message if something depends on the dump's tables).
+    Raises if the live catalog cannot be read: without it the restore must not run.
     """
-    try:
-        dump_tables = parse_dump_tables(dump_path)
-        if not dump_tables:
-            return []
-        dependents = compute_dependent_tables(dump_tables, (fetch_edges or fetch_fk_edges)(params))
-    except Exception:
-        logger.warning("Could not check the live schema for tables that block a restore", exc_info=True)
-        return []
-    if dependents:
-        logger.info(
-            "Restore: dropping %d table(s) that are not in the backup but depend on tables "
-            "it replaces (they are recreated empty afterwards): %s",
-            len(dependents),
-            ", ".join(dependents),
-        )
-    return dependents
+    created, dropped = set(created), set(dropped)
+    in_dump = created | dropped
+    if not in_dump:
+        return RestorePlan()
+    live_tables, edges = (fetch or fetch_catalog)(params)
+    dependents = compute_dependent_tables(in_dump, edges)
+    # A table the dump drops but never creates again is lost as well.
+    lost = set(dependents) | ((dropped - created) & set(live_tables))
+    return RestorePlan(drop_first=dependents, emptied=sorted(lost - CLEARED_BY_EVERY_RESTORE))
 
 
-def with_drops(command: list[str], dropped: list[str]) -> list[str]:
-    """Insert the drops before ``-f <dump>`` so ``--single-transaction`` wraps both in one."""
-    drop_sql = build_drop_sql(dropped)
-    if drop_sql is None:
-        return list(command)
+def restore_command(command: list[str], drop_first: Iterable[str]) -> list[str]:
+    """Add the drops before ``-f <dump>`` and the session purge after it.
+
+    ``--single-transaction`` wraps all of them in one.
+    """
     index = command.index("-f")
-    return [*command[:index], "-c", drop_sql, *command[index:]]
+    drop_sql = build_drop_sql(drop_first)
+    before = ["-c", drop_sql] if drop_sql else []
+    return [*command[:index], *before, *command[index:index + 2], "-c", CLEAR_SESSIONS_SQL, *command[index + 2:]]

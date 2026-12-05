@@ -17,7 +17,7 @@ export function formatBackupSize(bytes) {
 
 /** The i18n key of a backup's kind label. */
 export function kindKey(kind) {
-  return ['pre-wipe', 'pre-upgrade', 'download'].includes(kind) ? `settings.serverBackups.kind.${kind}` : 'settings.serverBackups.kind.other'
+  return ['pre-wipe', 'pre-restore', 'pre-upgrade', 'download'].includes(kind) ? `settings.serverBackups.kind.${kind}` : 'settings.serverBackups.kind.other'
 }
 
 /** Restore is only possible once the exact file name is typed (and the password, when logins are on). */

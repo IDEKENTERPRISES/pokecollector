@@ -46,6 +46,7 @@ import SplashCacheSection from '../components/splash/SplashCacheSection'
 import AdminSection from '../components/settings/AdminSection'
 import ScannerLabSection from '../components/settings/ScannerLabSection'
 import ServerBackupsSection from '../components/settings/ServerBackupsSection'
+import RestoreTablesDialog, { tablesNeedingConfirmation } from '../components/settings/RestoreTablesDialog'
 import { ServerPicturesSection } from '../components/settings/OfflineCardDbSection'
 import { requestTour } from '../welcome/tourControl'
 import { resetTourDone } from '../welcome/tourStorage'
@@ -477,6 +478,8 @@ export default function Settings() {
   const fileInputRef = useRef(null)
   const [restoring, setRestoring] = useState(false)
   const [restorePromptFile, setRestorePromptFile] = useState(null)
+  // A restore the server refused until the tables it would empty are confirmed: { tables, retry }.
+  const [restoreConfirmTables, setRestoreConfirmTables] = useState(null)
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
@@ -977,7 +980,7 @@ export default function Settings() {
     }
     const confirmed = await confirmDialog({
       title: t('common.restore'),
-      message: t('settings.restoreConfirm'),
+      message: `${t('settings.restoreConfirm')} ${t('settings.restoreSafety')}`,
       confirmLabel: t('common.restore'),
       destructive: true,
     })
@@ -1000,8 +1003,9 @@ export default function Settings() {
       const final = await waitForRestore({ fetchStatus: getRestoreStatus, isCancelled: () => !mountedRef.current })
       if (!final) return
       if (final.state === 'done') {
-        toast.success(t('settings.restoreSuccess'))
-        queryClient.invalidateQueries()
+        // Every restore ends all sessions; with logins on, the reload lands on the sign-in page.
+        toast.success(t(multiUser ? 'settings.restoreSuccessSignIn' : 'settings.restoreSuccess'))
+        if (!multiUser) queryClient.invalidateQueries()
         // The whole database was replaced: start from a clean slate.
         setTimeout(() => window.location.reload(), 1500)
         return
@@ -1022,30 +1026,32 @@ export default function Settings() {
     }
   }
 
-  const runRestore = async (file, password) => {
+  // `start(confirmTables)` asks the server to restore. If it would empty tables, ask first and then start again.
+  const startRestore = async (start, confirmTables) => {
     setRestoring(true)
     try {
-      await restoreBackup(file, password)
+      await start(confirmTables)
     } catch (err) {
-      toast.error(t('settings.errorPrefix') + (err.response?.data?.detail || err.message))
       setRestoring(false)
+      const tables = tablesNeedingConfirmation(err)
+      if (tables) {
+        // The password dialog makes way for the confirmation; on any other error it stays open to retry.
+        setRestorePromptFile(null)
+        setRestoreConfirmTables({ tables, retry: () => startRestore(start, tables) })
+        return
+      }
+      toast.error(t('settings.errorPrefix') + (err.response?.data?.detail?.message || err.response?.data?.detail || err.message))
       return
     }
     setRestorePromptFile(null)
     await followRestore()
   }
 
-  const runServerRestore = async (filename, password) => {
-    setRestoring(true)
-    try {
-      await restoreServerBackup(filename, password)
-    } catch (err) {
-      toast.error(t('settings.errorPrefix') + (err.response?.data?.detail || err.message))
-      setRestoring(false)
-      return
-    }
-    await followRestore()
-  }
+  const runRestore = (file, password) =>
+    startRestore(confirmTables => restoreBackup(file, password, confirmTables))
+
+  const runServerRestore = (filename, password) =>
+    startRestore(confirmTables => restoreServerBackup(filename, password, confirmTables))
 
   // A page reload mid-restore picks the running job up again.
   useEffect(() => {
@@ -1910,12 +1916,24 @@ export default function Settings() {
                 </p>
               )}
               <p className="px-4 pt-1.5 text-footnote text-text-secondary">{t('settings.restoreFooter')}</p>
+              <p className="px-4 pt-1.5 text-footnote text-red-400" data-testid="restore-warning">{t('settings.restoreSafety')}</p>
             </section>
           )}
 
           {user?.role === 'admin' && <ServerBackupsSection onRestore={runServerRestore} restoring={restoring} />}
 
           <section>
+            <RestoreTablesDialog
+              tables={restoreConfirmTables?.tables ?? null}
+              busy={restoring}
+              t={t}
+              onClose={() => setRestoreConfirmTables(null)}
+              onConfirm={() => {
+                const { retry } = restoreConfirmTables
+                setRestoreConfirmTables(null)
+                retry()
+              }}
+            />
             <PasswordPromptDialog
               isOpen={Boolean(restorePromptFile)}
               onClose={() => setRestorePromptFile(null)}

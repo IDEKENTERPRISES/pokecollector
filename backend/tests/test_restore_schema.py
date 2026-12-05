@@ -17,41 +17,8 @@ except ModuleNotFoundError:
     DEPS_AVAILABLE = False
 
 
-PROD_DUMP = """\
---
--- PostgreSQL database dump
---
-
-SET statement_timeout = 0;
-
-DROP TABLE IF EXISTS public.users CASCADE;
-DROP TABLE IF EXISTS public.collection;
-DROP TABLE IF EXISTS public."Odd ""Name";
-
-CREATE TABLE public.users (
-    id integer NOT NULL
-);
-
-CREATE TABLE public.collection (
-    id integer NOT NULL
-);
-
-CREATE TABLE cards (
-    id text
-);
-
-CREATE UNLOGGED TABLE IF NOT EXISTS public."Odd ""Name" (id integer);
-
-CREATE TABLE other_schema.skipped (id integer);
-
-COPY public.users (id) FROM stdin;
-1
-CREATE TABLE public.fake_in_data (id integer);
-DROP TABLE public.fake_in_data;
-\\.
-
-ALTER TABLE ONLY public.users DROP CONSTRAINT IF EXISTS users_pkey;
-"""
+DUMP = "SET statement_timeout = 0;\n"
+DUMP_TABLES = {"users", "collection", "cards"}
 
 # The owner's case: the newer server has tables the old production dump does not.
 NEWER_SCHEMA_EDGES = [
@@ -72,25 +39,6 @@ class PlanTests(unittest.TestCase):
     def setUp(self):
         if not DEPS_AVAILABLE:
             self.skipTest("backend dependencies are not installed")
-
-    def _dump_file(self, text):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        path = Path(directory.name) / "dump.sql"
-        path.write_text(text, encoding="utf-8")
-        return path
-
-    def test_parser_finds_created_and_dropped_public_tables(self):
-        tables = restore_schema.parse_dump_tables(self._dump_file(PROD_DUMP))
-        self.assertEqual(tables, {"users", "collection", "cards", 'Odd "Name'})
-
-    def test_parser_ignores_copy_data_and_other_schemas(self):
-        tables = restore_schema.parse_dump_tables(self._dump_file(PROD_DUMP))
-        self.assertNotIn("fake_in_data", tables)
-        self.assertNotIn("skipped", tables)
-
-    def test_parser_handles_a_dump_with_no_tables(self):
-        self.assertEqual(restore_schema.parse_dump_tables(self._dump_file("SET x = 1;\n")), set())
 
     def test_closure_is_transitive_and_excludes_the_dump_and_unrelated_tables(self):
         dropped = restore_schema.compute_dependent_tables(
@@ -130,35 +78,53 @@ class PlanTests(unittest.TestCase):
         )
         self.assertIsNone(restore_schema.build_drop_sql([]))
 
-    def test_plan_reads_the_dump_and_the_catalog(self):
-        path = self._dump_file(PROD_DUMP)
-        dropped = restore_schema.plan_restore_drops(
-            path, {"host": "x"}, fetch_edges=lambda _params: NEWER_SCHEMA_EDGES
-        )
-        self.assertIn("progress_state", dropped)
-        self.assertNotIn("users", dropped)
-        self.assertNotIn("unrelated_child", dropped)
+    def _plan(self, created, dropped, tables, edges=NEWER_SCHEMA_EDGES):
+        return restore_schema.plan_restore(created, dropped, {"host": "x"}, fetch=lambda _params: (tables, edges))
 
-    def test_plan_falls_back_to_no_drops_when_the_catalog_is_unreachable(self):
+    def test_a_partial_dump_reports_every_table_it_would_empty(self):
+        plan = self._plan(DUMP_TABLES, DUMP_TABLES, sorted(DUMP_TABLES))
+        self.assertEqual(plan.drop_first, plan.emptied)
+        self.assertIn("progress_state", plan.emptied)
+        self.assertNotIn("users", plan.emptied)
+        self.assertNotIn("unrelated_child", plan.emptied)
+
+    def test_tables_every_restore_clears_need_no_confirmation(self):
+        edges = [("user_sessions", "users"), ("idempotency_keys", "users")]
+        plan = self._plan({"users"}, {"users"}, ["users"], edges)
+        self.assertEqual(plan.drop_first, ["idempotency_keys", "user_sessions"])
+        self.assertEqual(plan.emptied, [])
+
+    def test_a_table_dropped_but_not_created_again_counts_as_emptied(self):
+        plan = self._plan({"cards"}, {"cards", "collection", "gone_already"}, ["cards", "collection"], [])
+        self.assertEqual(plan.emptied, ["collection"])
+        self.assertEqual(plan.drop_first, [])
+
+    def test_a_full_dump_loses_nothing(self):
+        everything = ["users", "collection", "cards"]
+        plan = self._plan(everything, everything, everything, [("collection", "users")])
+        self.assertEqual((plan.drop_first, plan.emptied), ([], []))
+
+    def test_an_unreadable_catalog_is_an_error_not_an_empty_plan(self):
         def broken(_params):
             raise OSError("no database")
 
-        self.assertEqual(
-            restore_schema.plan_restore_drops(self._dump_file(PROD_DUMP), {}, fetch_edges=broken), []
-        )
+        with self.assertRaises(OSError):
+            restore_schema.plan_restore(DUMP_TABLES, set(), {}, fetch=broken)
 
-    def test_the_drops_come_before_the_dump_in_the_same_psql_call(self):
+    def test_drops_come_before_the_dump_and_the_session_purge_after_it(self):
         command = ["psql", "--single-transaction", "-v", "ON_ERROR_STOP=1", "-f", "/app/backups/r.sql"]
-        wrapped = restore_schema.with_drops(command, ["progress_state"])
+        wrapped = restore_schema.restore_command(command, ["progress_state"])
         self.assertEqual(wrapped.count("--single-transaction"), 1)
-        self.assertEqual(wrapped.count("-c"), 1)
-        self.assertLess(wrapped.index("-c"), wrapped.index("-f"))
-        self.assertTrue(wrapped[wrapped.index("-c") + 1].startswith("DROP TABLE IF EXISTS"))
-        self.assertEqual(wrapped[-2:], ["-f", "/app/backups/r.sql"])
+        self.assertEqual(wrapped[-6], "-c")
+        self.assertTrue(wrapped[-5].startswith("DROP TABLE IF EXISTS"))
+        self.assertEqual(wrapped[-4:], ["-f", "/app/backups/r.sql", "-c", restore_schema.CLEAR_SESSIONS_SQL])
+        self.assertIn("DELETE FROM public.user_sessions", wrapped[-1])
 
-    def test_no_drops_leaves_the_command_unchanged(self):
+    def test_without_drops_only_the_session_purge_is_added(self):
         command = ["psql", "--single-transaction", "-f", "/app/backups/r.sql"]
-        self.assertEqual(restore_schema.with_drops(command, []), command)
+        self.assertEqual(
+            restore_schema.restore_command(command, []), [*command, "-c", restore_schema.CLEAR_SESSIONS_SQL]
+        )
 
 
 class RestoreJobTests(unittest.TestCase):
@@ -171,10 +137,15 @@ class RestoreJobTests(unittest.TestCase):
             "user": "u", "password": "p", "host": "postgres", "port": "5432", "dbname": "d",
         }
         self.dump = Path(self.temp_dir.name) / "restore_x.sql"
-        self.dump.write_text(PROD_DUMP, encoding="utf-8")
+        self.dump.write_text(DUMP, encoding="utf-8")
         self.command = ["psql", "--single-transaction", "-v", "ON_ERROR_STOP=1", "-f", str(self.dump)]
         patcher = patch.object(backup_api, "BACKUP_DIR", self.temp_dir.name)
         patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = patch.object(
+            backup_api, "create_pre_restore_backup", return_value=Path("pre-restore-20260101T000000Z.sql")
+        )
+        self.safety_backup = patcher.start()
         self.addCleanup(patcher.stop)
         for name in ("_recreate_schema", "_mark_all_users_dirty", "_clear_idempotency_keys"):
             patcher = patch.object(backup_api, name)
@@ -189,41 +160,72 @@ class RestoreJobTests(unittest.TestCase):
             backup_api._restore_state.clear()
             backup_api._restore_state.update(backup_api._IDLE_RESTORE_STATE)
 
-    def _run(self, returncode=0, stderr="", edges=None):
+    def _job(self, drop_first=(), owner_lines=(), timeout=60):
+        backup_api._run_restore_job(
+            self.dump, self.command, {}, timeout, self.params, list(drop_first), set(owner_lines)
+        )
+
+    def _run(self, returncode=0, stderr="", drop_first=("progress_state", "user_events")):
         captured = {}
 
         def fake_run(command, **_kwargs):
             captured["command"] = command
+            captured["dump"] = self.dump.read_bytes()
             return subprocess.CompletedProcess(command, returncode, "", stderr)
 
-        with patch.object(
-            restore_schema, "fetch_fk_edges",
-            return_value=NEWER_SCHEMA_EDGES if edges is None else edges,
-        ), patch.object(backup_api.subprocess, "run", side_effect=fake_run):
-            backup_api._run_restore_job(self.dump, self.command, {}, 60, self.params)
+        with patch.object(backup_api.subprocess, "run", side_effect=fake_run):
+            self._job(drop_first)
+        self.captured = captured
         return captured["command"], backup_api._load_restore_state()
 
     def test_newer_schema_drops_dependents_in_the_dump_transaction_then_recreates(self):
         command, status = self._run()
         self.assertEqual(status["state"], "done", status)
+        self.assertEqual(status["safety_backup"], "pre-restore-20260101T000000Z.sql")
         self.assertEqual(command.count("--single-transaction"), 1)
         drop_sql = command[command.index("-c") + 1]
         self.assertLess(command.index("-c"), command.index("-f"))
-        for table in ("progress_state", "user_events", "user_achievements", "achievement_rewards"):
-            self.assertIn(f'"public"."{table}"', drop_sql)
+        self.assertIn('"public"."progress_state"', drop_sql)
         self.assertTrue(drop_sql.endswith("CASCADE;"))
-        self.assertNotIn("unrelated_child", drop_sql)
-        self.assertNotIn('"public"."users"', drop_sql)
+        self.assertEqual(command[-1], restore_schema.CLEAR_SESSIONS_SQL)
         self.recreate_schema.assert_called_once_with()
         self.mark_all_users_dirty.assert_called_once_with()
         self.clear_idempotency_keys.assert_called_once_with()
         self.assertFalse(self.dump.exists())
 
-    def test_same_schema_restore_drops_nothing(self):
-        command, status = self._run(edges=[("unrelated_child", "unrelated_parent")])
-        self.assertEqual(status["state"], "done", status)
-        self.assertNotIn("-c", command)
-        self.assertEqual(command, self.command)
+    def test_nothing_is_restored_when_the_safety_backup_fails(self):
+        self.safety_backup.side_effect = backup_api.PreRestoreBackupFailed("no safety copy")
+        with patch.object(backup_api.subprocess, "run") as run:
+            self._job()
+        run.assert_not_called()
+        status = backup_api._load_restore_state()
+        self.assertEqual((status["state"], status["error"]), ("failed", "no safety copy"))
+        self.recreate_schema.assert_not_called()
+        self.assertFalse(self.dump.exists())
+
+    def test_the_safety_backup_is_taken_before_psql_runs(self):
+        order = []
+        self.safety_backup.side_effect = lambda *_args: order.append("backup") or Path("pre-restore-x.sql")
+
+        def fake_run(command, **_kwargs):
+            order.append("psql")
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with patch.object(backup_api.subprocess, "run", side_effect=fake_run):
+            self._job()
+        self.assertEqual(order, ["backup", "psql"])
+
+    def test_owner_statements_are_blanked_before_psql_reads_the_file(self):
+        self.dump.write_bytes(b"SET statement_timeout = 0;\nALTER TABLE public.t OWNER TO pokemon;\n")
+
+        def fake_run(command, **_kwargs):
+            self.assertEqual(self.dump.read_bytes(), b"SET statement_timeout = 0;\n\n")
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with patch.object(backup_api.subprocess, "run", side_effect=fake_run):
+            self._job(owner_lines={2})
+        self.assertEqual(backup_api._load_restore_state()["state"], "done")
+        self.assertEqual([path.name for path in Path(self.temp_dir.name).glob("restore_x*")], [])
 
     def test_a_failed_restore_recreates_and_marks_nothing(self):
         command, status = self._run(returncode=3, stderr="ERROR: boom\n")
@@ -238,7 +240,7 @@ class RestoreJobTests(unittest.TestCase):
         with patch.object(
             backup_api.subprocess, "run", side_effect=subprocess.TimeoutExpired("psql", 1)
         ):
-            backup_api._run_restore_job(self.dump, self.command, {}, 1, self.params)
+            self._job(timeout=1)
         self.assertEqual(backup_api._load_restore_state()["state"], "failed")
         self.recreate_schema.assert_not_called()
         self.mark_all_users_dirty.assert_not_called()

@@ -435,17 +435,19 @@ export const downloadBackup = (include = 'full') => {
     window.URL.revokeObjectURL(url)
   })
 }
-export const restoreBackup = async (file, password) => {
+export const restoreBackup = async (file, password, confirmTables) => {
   const formData = new FormData()
   await appendUpload(formData, 'file', file)
   // Required by the server whenever logins are enabled.
   if (password) formData.append('password', password)
+  // Only after the server asked: the tables this restore may empty.
+  if (confirmTables?.length) formData.append('confirm_tables', confirmTables.join(','))
   // Answers 202 at once; the restore itself runs in the background (see getRestoreStatus).
   return api.post('/backup/restore', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
   })
 }
-// Backup files kept in the server's backups folder (pre-wipe, pre-upgrade, downloads). Admin only.
+// Backup files kept in the server's backups folder (pre-wipe, pre-restore, pre-upgrade). Admin only.
 export const getServerBackups = () => api.get('/backup/server').then(r => r.data.backups)
 export const downloadServerBackup = (filename) => api.get('/backup/server/download', {
   responseType: 'blob',
@@ -460,8 +462,8 @@ export const downloadServerBackup = (filename) => api.get('/backup/server/downlo
   window.URL.revokeObjectURL(url)
 })
 // Same restore job as an upload (answers 202; follow it with getRestoreStatus), reading the file from the server.
-export const restoreServerBackup = (filename, password) =>
-  api.post('/backup/server/restore', { filename, password: password || null })
+export const restoreServerBackup = (filename, password, confirmTables) =>
+  api.post('/backup/server/restore', { filename, password: password || null, confirm_tables: confirmTables || null })
 export const getRestoreStatus = () => api.get('/backup/restore/status', { timeout: 15000 }).then(r => r.data)
 
 // Settings

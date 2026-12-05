@@ -125,6 +125,8 @@ def _create_pg_dump(database_url: str, current_version: str, previous_version: s
         "-f", str(temp_path),
         "--clean",
         "--if-exists",
+        "--no-owner",
+        "--no-privileges",
     ]
 
     try:
