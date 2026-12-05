@@ -47,3 +47,21 @@ test('HTML shell, manifest and SPA fallback revalidate; hashed assets stay immut
   const assets = locations().find((loc) => loc.name.startsWith('~*'));
   assert.match(assets.body, /public, immutable/);
 });
+
+test('request bodies are small by default and large only on the upload locations', () => {
+  assert.match(conf.split(/^\s{4}location\s/m)[0], /client_max_body_size 1M;/);
+  const limits = Object.fromEntries(
+    locations()
+      .map((loc) => [loc.name, loc.body.match(/client_max_body_size (\w+);/)?.[1]])
+      .filter(([, size]) => size),
+  );
+  assert.deepEqual(limits, {
+    '= /api/cards/recognize/jobs': '205M',
+    '= /api/settings/scanner/test': '1M',
+    '= /api/cards/recognize': '20M',
+    '= /api/card-match/models': '410M',
+    '= /api/backup/restore': '100M',
+    '^~ /api/collection/': '20M',
+    '^~ /api/': '10M',
+  });
+});
