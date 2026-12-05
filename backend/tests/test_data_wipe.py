@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 try:
     from fastapi import HTTPException
-    from sqlalchemy import create_engine
+    from sqlalchemy import create_engine, event, text
     from sqlalchemy.orm import sessionmaker
     from sqlalchemy.pool import StaticPool
 
@@ -21,9 +21,16 @@ try:
     from database import Base
     from models import (
         AuditLog,
+        Binder,
+        BinderCard,
+        BinderSlot,
         Card,
         CollectionItem,
+        CustomCardMatch,
+        ImageCache,
         PriceHistory,
+        ProductCard,
+        ProductPurchase,
         ScanJob,
         ScanJobItem,
         Set,
@@ -32,6 +39,7 @@ try:
         UserSession,
         UserSetting,
         UserXpLedger,
+        WishlistItem,
     )
     import numpy as np
     from PIL import Image
@@ -83,6 +91,8 @@ def fake_backup(name="pre-wipe-20261118T000000Z.sql"):
 class DataWipeTests(unittest.TestCase):
     def setUp(self):
         engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        # Enforce foreign keys like PostgreSQL does (SQLite ignores them by default).
+        event.listen(engine, "connect", lambda connection, _: connection.execute("PRAGMA foreign_keys=ON"))
         Base.metadata.create_all(engine)
         self.Session = sessionmaker(bind=engine)
         self.db = self.Session()
@@ -157,6 +167,85 @@ class DataWipeTests(unittest.TestCase):
         kwargs.setdefault("env", ENV)
         kwargs.setdefault("backup", fake_backup())
         return data_wipe.wipe_all_user_data(self.db, self.admin, **kwargs)
+
+    def add_stranger(self):
+        self.db.add(User(id=99, username="stranger", hashed_password="x", role="trainer", is_active=True))
+        self.db.flush()
+
+    def add_custom_card_references(self):
+        """A custom card in a binder (with a slot), a wishlist, a product and the matcher's table, plus pictures."""
+        binder = Binder(name="Deck", user_id=self.trainer_id)
+        product = ProductPurchase(product_name="Tin", user_id=self.trainer_id, purchase_price=1.0, purchase_date=datetime(2026, 1, 1).date())
+        self.db.add_all([binder, product])
+        self.db.flush()
+        entry = BinderCard(binder_id=binder.id, card_id="custom-1")
+        self.db.add(entry)
+        self.db.flush()
+        self.db.add_all([
+            BinderSlot(binder_id=binder.id, binder_card_id=entry.id, slot_index=0),
+            WishlistItem(card_id="custom-1", user_id=self.trainer_id),
+            ProductCard(product_id=product.id, user_id=self.trainer_id, card_id="custom-1"),
+            CustomCardMatch(custom_card_id="custom-1", api_card_id="sv1-1_en", status="pending"),
+        ])
+        self.db.add_all([
+            ImageCache(image_key=key, data=b"x", content_type="image/png")
+            for key in ("card:custom-1:small:manual:abc", "card:sv1-1_en:small:abc", "product:custom:abc", "series:en:sv")
+        ])
+        self.db.commit()
+
+    def image_keys(self):
+        return {row.image_key for row in self.db.query(ImageCache)}
+
+    # --- foreign keys -------------------------------------------------------------------------
+
+    def test_foreign_keys_are_enforced_in_these_tests(self):
+        self.assertEqual(self.db.execute(text("PRAGMA foreign_keys")).scalar(), 1)
+
+    def test_every_referencing_table_is_deleted_before_the_table_it_references(self):
+        order = [table.name for table in data_wipe.deletion_order()]
+        self.assertLessEqual(data_wipe.WIPE_TABLES | {"cards", "price_history"}, set(order))
+        for table in data_wipe.deletion_order():
+            for fk in table.foreign_keys:
+                parent = fk.column.table.name
+                if parent != table.name and parent in order:
+                    self.assertLess(order.index(table.name), order.index(parent), f"{table.name} -> {parent}")
+
+    def test_custom_cards_that_are_referenced_are_wiped_with_their_pictures(self):
+        self.add_custom_card_references()
+        self.wipe()
+        self.assertEqual([c.id for c in self.db.query(Card).all()], ["sv1-1_en"])
+        for model in (BinderCard, BinderSlot, Binder, WishlistItem, ProductCard, CustomCardMatch, CollectionItem):
+            self.assertEqual(self.db.query(model).count(), 0, model.__name__)
+        self.assertEqual([row.card_id for row in self.db.query(PriceHistory)], ["sv1-1_en"])
+        self.assertEqual(self.image_keys(), {"card:sv1-1_en:small:abc", "series:en:sv"})
+        self.assertEqual(self.db.execute(text("PRAGMA foreign_key_check")).fetchall(), [])
+
+    def test_a_database_error_rolls_everything_back_and_is_refused(self):
+        self.add_custom_card_references()
+        keys = self.image_keys()
+        # Fails on the very last table, after everything else has already been deleted.
+        self.db.execute(text("CREATE TRIGGER no_wipe BEFORE DELETE ON users BEGIN SELECT RAISE(ABORT, 'blocked'); END"))
+        self.db.commit()
+        real = data_wipe.wipe_all_user_data
+
+        def without_pg_dump(db, actor, **kwargs):  # the default backup is bound at definition time
+            return real(db, actor, backup=fake_backup(), **kwargs)
+
+        with patch.dict(os.environ, ENV), patch.object(data_wipe, "wipe_all_user_data", without_pg_dump):
+            with self.assertRaises(HTTPException) as ctx:
+                self.call(phrase="WIPE ALL DATA", password="old-pw")
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertIn("nothing was deleted", ctx.exception.detail)
+        self.assertEqual(self.db.query(User).count(), 2)
+        self.assertEqual(self.db.query(Card).count(), 2)
+        self.assertEqual(self.db.query(PriceHistory).count(), 2)
+        self.assertEqual(self.db.query(CollectionItem).count(), 2)
+        for model in (BinderCard, BinderSlot, Binder, WishlistItem, ProductCard, CustomCardMatch):
+            self.assertEqual(self.db.query(model).count(), 1, model.__name__)
+        self.assertEqual(self.image_keys(), keys)
+        self.assertEqual(data_wipe.get_data_epoch(self.db), self.old_epoch)
+        self.assertTrue((self.root / "uploads" / "job-1.jpg").exists())
+        self.assertEqual(self.db.query(AuditLog).filter(AuditLog.action == "data.wipe").count(), 0)
 
     # --- classification ---------------------------------------------------------------------
 
@@ -349,6 +438,7 @@ class DataWipeTests(unittest.TestCase):
         self.assertIsNotNone(before)
         self.wipe()
         # a new trainer's scan now owns the same item id with a different photo
+        self.add_stranger()
         self.db.add(ScanJob(id=self.job_id, user_id=99, status="done", expires_at=datetime.utcnow() + timedelta(days=1)))
         self.db.flush()
         self.db.add(ScanJobItem(id=self.item_id, job_id=self.job_id, user_id=99, position=0, image_path="stranger.jpg", byte_size=1, status="done"))
@@ -362,6 +452,7 @@ class DataWipeTests(unittest.TestCase):
         data_b = json.loads(self.trace_b.read_text())
         self.assertIsNone(benchmark.review_photo_loader(self.Session, data_b)())  # its photo is already gone
         self.wipe()
+        self.add_stranger()
         self.db.add(ScanJob(id=self.job_id, user_id=99, status="done", expires_at=datetime.utcnow() + timedelta(days=1)))
         self.db.flush()
         self.db.add(ScanJobItem(id=self.gone_id, job_id=self.job_id, user_id=99, position=1, image_path="stranger.jpg", byte_size=1, status="done"))

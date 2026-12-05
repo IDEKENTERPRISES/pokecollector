@@ -10,7 +10,9 @@ can fail runs *before* anything is deleted:
 3. read the administrator's scanner settings (they live per user in ``user_settings``);
 4. write a ``pre-wipe-<UTC>.sql`` pg_dump to the backups folder (failure aborts, nothing deleted);
 5. one transaction, under a lock: delete the ``WIPE_TABLES`` rows, recreate the administrator,
-   write the scanner settings back, set a new ``data_epoch`` and write the audit entry;
+   write the scanner settings back, set a new ``data_epoch`` and write the audit entry. Rows are
+   deleted children first (derived from the models' foreign keys); a database error rolls the whole
+   transaction back and is reported as ``WipeRefused``;
 6. only after the commit, delete the user files on disk.
 
 Every table must be listed in exactly one of ``WIPE_TABLES`` / ``KEEP_TABLES``
@@ -29,13 +31,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from sqlalchemy import delete, func, or_, select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from models import (
     Base,
     Card,
-    PriceHistory,
+    ImageCache,
     ScanJob,
     ScanJobItem,
     Setting,
@@ -100,8 +102,9 @@ WIPE_TABLES = frozenset({
     "banner_dismissals",
 })
 
-# Server and catalogue data. Untouched (``cards`` and ``price_history`` lose only user-made custom
-# cards and their price rows, see ``_delete_custom_cards``).
+# Server and catalogue data. Untouched, except that ``cards`` and ``price_history`` lose the user-made
+# custom cards and their price rows (see ``_delete_rows``) and ``image_cache`` loses the pictures only
+# those cards and the users' products used (see ``_delete_orphaned_images``).
 KEEP_TABLES = frozenset({
     "settings",
     "sets",
@@ -397,23 +400,42 @@ def detach_photos(db: Session, current_epoch: str | None) -> dict:
 _wipe_lock = threading.Lock()
 
 
-def _delete_custom_cards(db: Session) -> int:
-    ids = [row[0] for row in db.query(Card.id).filter(_custom_card_filter()).all()]
-    if not ids:
-        return 0
-    for start in range(0, len(ids), 500):
-        chunk = ids[start:start + 500]
-        db.execute(delete(PriceHistory).where(PriceHistory.card_id.in_(chunk)))
-        db.execute(delete(Card).where(Card.id.in_(chunk)))
-    return len(ids)
+def _card_foreign_keys(table):
+    return [fk for fk in table.foreign_keys if fk.column.table is Card.__table__]
 
 
-def _delete_wipe_tables(db: Session) -> None:
-    # Child tables first, so foreign keys never block a delete. Rows are deleted one table at a time, so the
-    # id sequences keep counting and an id is never reused.
-    order = [t for t in reversed(Base.metadata.sorted_tables) if t.name in WIPE_TABLES]
-    for table in order:
-        db.execute(delete(table))
+def deletion_order() -> list:
+    """Every table the wipe deletes rows from, children before parents (from the models' foreign keys):
+    the wipe tables, ``cards`` (custom cards only) and any kept table with rows that point at a card."""
+    return [
+        table
+        for table in reversed(Base.metadata.sorted_tables)
+        if table.name in WIPE_TABLES or table is Card.__table__ or _card_foreign_keys(table)
+    ]
+
+
+def _delete_orphaned_images(db: Session) -> None:
+    """Cached pictures of the custom cards and of the users' products, which are all about to be deleted."""
+    for (card_id,) in db.query(Card.id).filter(_custom_card_filter()).all():
+        db.execute(delete(ImageCache).where(ImageCache.image_key.startswith(f"card:{card_id}:", autoescape=True)))
+    db.execute(delete(ImageCache).where(ImageCache.image_key.startswith("product:custom:", autoescape=True)))
+
+
+def _delete_rows(db: Session) -> None:
+    """Delete in ``deletion_order``, so a foreign key never blocks a delete. Custom cards go after the rows
+    that reference them and before ``users``. Rows are deleted one table at a time, so the id sequences keep
+    counting and an id is never reused."""
+    custom_ids = select(Card.id).where(_custom_card_filter())
+    _delete_orphaned_images(db)
+    for table in deletion_order():
+        if table.name in WIPE_TABLES:
+            db.execute(delete(table))
+        elif table is Card.__table__:
+            db.execute(delete(table).where(_custom_card_filter()))
+        else:  # a kept table: only the rows that belong to a custom card (the database handles SET NULL)
+            for fk in _card_foreign_keys(table):
+                if (fk.ondelete or "").upper() != "SET NULL":
+                    db.execute(delete(table).where(fk.parent.in_(custom_ids)))
 
 
 def _clear_files() -> dict:
@@ -494,8 +516,7 @@ def wipe_all_user_data(
             if db.get_bind().dialect.name == "postgresql":
                 if not db.execute(text("SELECT pg_try_advisory_xact_lock(7313091)")).scalar():
                     raise WipeRefused("A wipe is already running.", code="busy")
-            _delete_custom_cards(db)
-            _delete_wipe_tables(db)
+            _delete_rows(db)
             db.expunge_all()  # the deleted accounts must not linger in the session's identity map
             admin = User(username=username, hashed_password=password_hash, role="admin", is_active=True, must_change_password=False)
             db.add(admin)
@@ -506,7 +527,8 @@ def wipe_all_user_data(
                 env_key = ((env or os.environ).get("GEMINI_API_KEY") or "").strip()
                 if env_key:
                     carried["gemini_api_key"] = env_key
-            write_scanner_settings(db, admin.id, carried)
+            admin_id = admin.id  # read before the commit: nothing may query the database after it
+            write_scanner_settings(db, admin_id, carried)
             new_epoch = _set_data_epoch(db)
             wiped_at = _set_wiped_at(db)
             record_audit(
@@ -528,7 +550,6 @@ def wipe_all_user_data(
                 commit=False,
             )
             db.commit()
-            admin_id = admin.id
         except Exception:
             db.rollback()
             raise
@@ -548,5 +569,14 @@ def wipe_all_user_data(
             "data_wiped_at": wiped_at,
             "scanner_settings_carried": sorted(scanner_settings),
         }
+    except SQLAlchemyError as exc:  # only possible before the commit succeeded
+        db.rollback()
+        # The driver's message only: SQLAlchemy's own text would log statement parameters.
+        logger.error("Wipe rolled back after a database error: %s", getattr(exc, "orig", None) or type(exc).__name__)
+        raise WipeRefused(
+            "The database reported an error, so the wipe was rolled back and nothing was deleted. "
+            "See the server log.",
+            code="database_error",
+        ) from None
     finally:
         _wipe_lock.release()
