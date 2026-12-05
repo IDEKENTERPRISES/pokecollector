@@ -2,13 +2,19 @@ from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
 from api.auth import get_current_user
 from sqlalchemy.orm import Session
 from database import get_db
-from models import SyncLog, User
+from models import Setting, SyncLog, User
 from services.sync_service import perform_sync, perform_price_sync
 import datetime
 import json
 import logging
 
 from services import sync_progress
+from services.sync_intervals import (
+    FULL_SYNC_KEY,
+    PRICE_SYNC_KEY,
+    SYNC_INTERVAL_LIMITS,
+    parse_sync_interval,
+)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -143,28 +149,36 @@ def trigger_all_price_sync(
     return {"message": "Full price sync started", "status": "started"}
 
 
+def _save_sync_interval(db: Session, current_user: User, key: str, body: dict, field: str) -> int:
+    """Admin check, range check, then store the server-wide interval."""
+    if current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    try:
+        interval = parse_sync_interval(key, body.get(field, SYNC_INTERVAL_LIMITS[key][2]))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    row = db.query(Setting).filter(Setting.key == key).first()
+    if row:
+        row.value = str(interval)
+    else:
+        db.add(Setting(key=key, value=str(interval)))
+    db.commit()
+    return interval
+
+
 @router.post("/reschedule-full")
 def reschedule_full_sync(
     body: dict,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Reschedule the full sync job. Body: {"interval_days": 5}"""
-    if current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
-    from models import Setting
+    """Reschedule the full sync job. Admin only. Body: {"interval_days": 5}"""
     from services.scheduler import reschedule_full_sync as _reschedule_full
 
-    interval_days = int(body.get("interval_days", 5))
-    row = db.query(Setting).filter(Setting.key == "full_sync_interval_days").first()
-    if row:
-        row.value = str(interval_days)
-    else:
-        db.add(Setting(key="full_sync_interval_days", value=str(interval_days)))
-    db.commit()
+    interval_days = _save_sync_interval(db, current_user, FULL_SYNC_KEY, body, "interval_days")
     try:
         _reschedule_full(interval_days)
-    except Exception as e:
+    except Exception:
         pass  # Scheduler may not be running in all contexts
     return {"message": f"Full sync rescheduled to every {interval_days} days"}
 
@@ -175,22 +189,13 @@ def reschedule_price_sync(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Reschedule the price sync job. Body: {"interval_minutes": 30}"""
-    from models import Setting
+    """Reschedule the price sync job. Admin only. Body: {"interval_minutes": 30}"""
     from services.scheduler import reschedule_price_sync as _reschedule_price
 
-    interval_minutes = int(body.get("interval_minutes", 30))
-    # Save setting
-    row = db.query(Setting).filter(Setting.key == "price_sync_interval_minutes").first()
-    if row:
-        row.value = str(interval_minutes)
-    else:
-        db.add(Setting(key="price_sync_interval_minutes", value=str(interval_minutes)))
-    db.commit()
-    # Reschedule
+    interval_minutes = _save_sync_interval(db, current_user, PRICE_SYNC_KEY, body, "interval_minutes")
     try:
         _reschedule_price(interval_minutes)
-    except Exception as e:
+    except Exception:
         pass  # Scheduler may not be running in all contexts
     return {"message": f"Price sync rescheduled to every {interval_minutes} minutes"}
 

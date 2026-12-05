@@ -29,6 +29,7 @@ from services.exchange_rates import (
 from services.card_visibility import get_visible_filter_languages
 from services.public_profile_feature import PUBLIC_PROFILES_SETTING_KEY
 from services.social_feature import SOCIAL_SETTING_KEY
+from services.sync_intervals import SYNC_INTERVAL_LIMITS, parse_sync_interval
 from services.tcgdex_languages import (
     DEFAULT_TCGDEX_SYNC_LANGUAGES,
     supported_tcgdex_language_payload,
@@ -184,7 +185,7 @@ def _refuse_dedicated_setting(key: str) -> None:
 
 
 ADMIN_ONLY_KEYS = {
-    "full_sync_interval_days", "price_sync_interval_minutes", "multi_user_mode",
+    *SYNC_INTERVAL_LIMITS, "multi_user_mode",
     "tcgdex_sync_languages", "debug_mode",
     "cross_language_price_fallback", "cross_language_image_fallback",
     DIGITAL_SETS_SETTING_KEY,
@@ -252,6 +253,16 @@ def _coerce_setting_value(key: str, value) -> str:
             raise HTTPException(status_code=422, detail="portfolio_display_mode is invalid")
         return normalized
     return str(value)
+
+
+def _check_sync_interval(key: str, value: str) -> str:
+    """Refuse a server-wide sync interval outside its allowed range."""
+    if key not in SYNC_INTERVAL_LIMITS:
+        return value
+    try:
+        return str(parse_sync_interval(key, value))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
 
 
 def _apply_setting_side_effect(db: Session, key: str, value: str) -> None:
@@ -1061,9 +1072,10 @@ def update_settings(
         coerced_value = _coerce_setting_value(key, value)
         if key in ADMIN_ONLY_KEYS:
             if current_user.role != "admin":
-                if key in {PUBLIC_PROFILES_SETTING_KEY, SOCIAL_SETTING_KEY}:
+                if key in {PUBLIC_PROFILES_SETTING_KEY, SOCIAL_SETTING_KEY, *SYNC_INTERVAL_LIMITS}:
                     raise HTTPException(status_code=403, detail="Admin only")
                 continue
+            coerced_value = _check_sync_interval(key, coerced_value)
             if key == MATCHER_ONLY_SETTING_KEY:
                 matcher_only_before = matcher_only.enabled(db)
             row = db.query(Setting).filter(Setting.key == key).first()
@@ -1233,6 +1245,7 @@ def set_setting(
     if key in ADMIN_ONLY_KEYS:
         if current_user.role != "admin":
             raise HTTPException(status_code=403, detail="Admin only")
+        value = _check_sync_interval(key, value)
         matcher_only_before = matcher_only.enabled(db) if key == MATCHER_ONLY_SETTING_KEY else None
         row = db.query(Setting).filter(Setting.key == key).first()
         if row:

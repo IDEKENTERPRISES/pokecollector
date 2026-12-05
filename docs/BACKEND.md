@@ -217,8 +217,8 @@ responses.
 | POST | `/api/sync/` | Admin-only full sync |
 | POST | `/api/sync/prices` | Admin-only small price sync |
 | POST | `/api/sync/prices/all` | Admin-only forced price sync for all tracked cards |
-| POST | `/api/sync/reschedule-full` | Reschedule full sync |
-| POST | `/api/sync/reschedule-prices` | Reschedule price sync |
+| POST | `/api/sync/reschedule-full` | Admin-only: change the full sync interval (1-30 days) |
+| POST | `/api/sync/reschedule-prices` | Admin-only: change the price sync interval (15-1440 minutes) |
 | GET | `/api/sync/status` | Sync status and history |
 | GET | `/api/images/card/{card_id}/{size}` | Card image proxy/cache |
 | GET | `/api/images/set/{set_id}/{image_type}` | Set `logo`/`symbol`/`series` proxy/cache; `series` serves the official series logo (see [Set series](#set-series-and-series-logos)) |
@@ -404,7 +404,8 @@ Important behavior:
 
 ### Sync
 
-- `/api/sync/`, `/api/sync/prices`, and `/api/sync/prices/all` enforce admin access
+- `/api/sync/`, `/api/sync/prices`, `/api/sync/prices/all`, and the two `/api/sync/reschedule-*` routes enforce admin access
+- Sync intervals outside the allowed range are refused (`services/sync_intervals.py`); a stored value outside it is corrected when the scheduler starts
 - `/api/sync/` runs the full TCGdex set/card sync using the configured `tcgdex_sync_languages`
 - `/api/sync/prices` runs the small tracked-card price sync
 - `/api/sync/prices/all` force-refreshes prices for all tracked cards
