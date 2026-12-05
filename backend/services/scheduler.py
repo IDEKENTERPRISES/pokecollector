@@ -6,6 +6,13 @@ import logging
 import datetime
 from zoneinfo import ZoneInfo
 
+from services.sync_intervals import (
+    FULL_SYNC_KEY,
+    PRICE_SYNC_KEY,
+    SYNC_INTERVAL_LIMITS,
+    clamp_sync_interval,
+)
+
 logger = logging.getLogger(__name__)
 # Give the persistent scan queue a short recovery window without changing other jobs.
 scheduler = BackgroundScheduler()
@@ -14,36 +21,40 @@ _SCAN_QUEUE_MISFIRE_GRACE_SECONDS = 60
 # so a short interval is cheap and makes a badge or push land within seconds.
 _PROGRESS_NOTIFICATION_INTERVAL_SECONDS = 30
 
-_DEFAULT_FULL_SYNC_DAYS = 5
-_DEFAULT_PRICE_SYNC_MINUTES = 30
+def _read_sync_interval(key: str) -> int:
+    """Read a sync interval from DB settings, correcting a stored value that is out of range."""
+    default = SYNC_INTERVAL_LIMITS[key][2]
+    try:
+        from database import SessionLocal
+        from models import Setting
+        with SessionLocal() as db:
+            row = db.query(Setting).filter(Setting.key == key).first()
+            if not row:
+                return default
+            stored = row.value
+            interval = clamp_sync_interval(key, stored)
+            if str(interval) != stored:
+                logger.warning("Stored %s %r is not allowed; using %s", key, stored, interval)
+                try:
+                    row.value = str(interval)
+                    db.commit()
+                except Exception:
+                    db.rollback()
+                    logger.exception("Could not save the corrected %s", key)
+            return interval
+    except Exception:
+        logger.exception("Could not read %s; using %s", key, default)
+    return default
 
 
 def _get_full_sync_interval_days() -> int:
     """Read full sync interval from DB settings."""
-    try:
-        from database import SessionLocal
-        from models import Setting
-        with SessionLocal() as db:
-            row = db.query(Setting).filter(Setting.key == "full_sync_interval_days").first()
-            if row:
-                return int(row.value)
-    except Exception:
-        pass
-    return _DEFAULT_FULL_SYNC_DAYS
+    return _read_sync_interval(FULL_SYNC_KEY)
 
 
 def _get_price_sync_interval_minutes() -> int:
     """Read price sync interval from DB settings."""
-    try:
-        from database import SessionLocal
-        from models import Setting
-        with SessionLocal() as db:
-            row = db.query(Setting).filter(Setting.key == "price_sync_interval_minutes").first()
-            if row:
-                return int(row.value)
-    except Exception:
-        pass
-    return _DEFAULT_PRICE_SYNC_MINUTES
+    return _read_sync_interval(PRICE_SYNC_KEY)
 
 
 def run_full_sync():
