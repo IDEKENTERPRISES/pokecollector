@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 
-from services.restore_sql_guard import RestoreSqlRejected, check_restore_sql
+from services.restore_sql_guard import RestoreSqlRejected, check_restore_sql, write_without_owner_lines
 
 # Shaped like real `pg_dump --clean --if-exists` output (PostgreSQL 18).
 REAL_DUMP = r"""--
@@ -66,6 +66,7 @@ ALTER TABLE ONLY public.collection
 
 CREATE INDEX idx_collection_grouping ON public.collection USING btree (card_id, variant);
 CREATE INDEX idx_cards_dex_ids ON public.cards USING gin (dex_ids);
+CREATE INDEX idx_collection_open ON public.collection USING btree (card_id) WHERE (quantity IS NULL);
 
 ALTER TABLE ONLY public.collection
     ADD CONSTRAINT collection_card_id_fkey FOREIGN KEY (card_id) REFERENCES public.cards(id) ON DELETE SET NULL;
@@ -80,7 +81,7 @@ class RestoreSqlGuardTests(unittest.TestCase):
         try:
             handle.write(sql.encode(encoding))
             handle.close()
-            check_restore_sql(handle.name)
+            return check_restore_sql(handle.name)
         finally:
             os.unlink(handle.name)
 
@@ -216,6 +217,118 @@ class RestoreSqlGuardTests(unittest.TestCase):
 
     def test_rejects_non_utf8_client_encoding(self):
         self.assertRejected("SET client_encoding = 'SJIS';\n")
+
+    # -- calls that are not on the allowlist, in every spelling -----------------
+
+    def test_rejects_unlisted_calls_wherever_they_appear(self):
+        inner = "'some text'"
+        for statement in (
+            f"CREATE TABLE t AS SELECT unlisted_function({inner});",
+            f"CREATE TABLE public.t (a xml DEFAULT unlisted_function({inner}));",
+            f'CREATE TABLE public.t (a xml DEFAULT "unlisted_function"({inner}, true, true, \'\'));',
+            f"CREATE TABLE public.t (a xml DEFAULT pg_catalog.unlisted_function({inner}));",
+            f"CREATE TABLE public.t (a xml DEFAULT public . unlisted_function /* x */ ({inner}));",
+            f"CREATE TABLE public.t (a xml DEFAULT unlisted_function\n({inner}));",
+            f"CREATE TABLE public.t (a int CHECK (unlisted_function({inner}) IS NULL));",
+            f"ALTER TABLE ONLY public.t ALTER COLUMN a SET DEFAULT unlisted_function({inner});",
+            f"ALTER TABLE ONLY public.t ADD CONSTRAINT c CHECK ((unlisted_function({inner}) IS NULL));",
+            f"CREATE INDEX i ON public.t USING btree (unlisted_function({inner}));",
+            f"CREATE INDEX i ON public.t USING btree (a) WHERE (unlisted_function({inner}) IS NULL);",
+            f"SELECT pg_catalog.setval('public.t_id_seq', unlisted_function({inner}), true);",
+            f"SET statement_timeout = unlisted_function({inner});",
+        ):
+            with self.subTest(statement=statement):
+                self.assertRejected(statement + "\n")
+
+    def test_rejects_the_other_ways_of_calling_a_function(self):
+        for statement in (
+            "CREATE TABLE public.t (a text DEFAULT ('x'::text).some_function);",
+            "CREATE TABLE public.t (a text DEFAULT 'x'.some_function);",
+            'CREATE TABLE public.t (a text DEFAULT U&"!0075nlisted_function" UESCAPE \'!\' (\'\', true, true, \'\'));',
+            "CREATE TABLE public.t (a int DEFAULT 1 OPERATOR(public.+) 1);",
+            "CREATE TABLE public.t (a text DEFAULT unlisted_function('x'));",
+            "CREATE TABLE public.t (a text DEFAULT public.nextval('s'));",
+            "CREATE TABLE public.t (a text DEFAULT set_config('role', 'x', false));",
+        ):
+            with self.subTest(statement=statement):
+                self.assertRejected(statement + "\n")
+
+    def test_rejects_queries_views_and_other_create_as_forms(self):
+        for statement in (
+            "CREATE TABLE public.t AS SELECT 1;",
+            "CREATE TABLE public.t AS TABLE public.users;",
+            "CREATE TABLE public.t (a) AS TABLE public.users;",
+            "CREATE TABLE public.t AS (VALUES (1));",
+            "CREATE VIEW public.v AS SELECT 1;",
+            "CREATE VIEW public.users AS TABLE public.accounts;",
+            "CREATE MATERIALIZED VIEW public.v AS TABLE public.users;",
+            "CREATE TYPE public.r AS RANGE (subtype = int4);",
+            "CREATE RULE r AS ON INSERT TO public.users DO NOTHING;",
+            "CREATE AGGREGATE a (int) (sfunc = int4pl, stype = int);",
+        ):
+            with self.subTest(statement=statement):
+                self.assertRejected(statement + "\n")
+
+    def test_rejects_alter_and_set_forms_that_pg_dump_never_writes(self):
+        for statement in (
+            "ALTER TABLE public.users DROP COLUMN role;",
+            "ALTER TABLE public.users DISABLE TRIGGER ALL;",
+            "ALTER TABLE public.users RENAME TO other;",
+            "ALTER TABLE public.users ADD CONSTRAINT c CHECK (true), DROP COLUMN role;",
+            "ALTER TABLE ONLY public.users ALTER COLUMN id SET DEFAULT 1, DROP COLUMN role;",
+            "DROP TABLE public.users CASCADE;",
+            "DROP TABLE public.users, public.cards;",
+            "DROP SCHEMA public CASCADE;",
+            "SET session_replication_role = replica;",
+            "SELECT pg_catalog.set_config('role', 'postgres', false);",
+            "COPY pg_catalog.pg_proc (proname) FROM stdin;\n\\.",
+        ):
+            with self.subTest(statement=statement):
+                self.assertRejected(statement + "\n")
+
+    def test_rejects_psql_variables_and_dollar_quotes(self):
+        self.assertRejected("COMMENT ON TABLE public.cards IS :'DBNAME';\n", "psql variables")
+        self.assertRejected("COMMENT ON TABLE public.cards IS $x$ text $x$;\n", "dollar")
+
+    def test_a_carriage_return_ends_a_line_comment_as_it_does_in_psql(self):
+        self.assertRejected("-- note\rSELECT 1;\n")
+        self.assertRejected("SET statement_timeout = 0; -- note\rSELECT 1;\n")
+
+    def test_rejects_statements_split_inside_parentheses(self):
+        self.assertRejected("CREATE TABLE public.t (a int; b int);\n", "parentheses")
+
+    # -- what the restore is told about the dump -----------------------------------
+
+    def test_reports_the_tables_it_creates_and_drops_and_the_owner_lines(self):
+        summary = self._check(REAL_DUMP)
+        self.assertEqual(summary.created_tables, {"collection"})
+        self.assertEqual(summary.dropped_tables, {"collection"})
+        owner = REAL_DUMP.split("\n").index("ALTER TABLE public.collection OWNER TO pokemon;") + 1
+        self.assertEqual(summary.owner_lines, {owner})
+
+    def test_table_names_are_found_however_the_statement_is_laid_out(self):
+        summary = self._check(
+            'DROP TABLE IF EXISTS\n public."Odd Name";\n'
+            "CREATE\nTABLE public.users (id integer);\n"
+            "COMMENT ON TABLE public.users IS 'CREATE TABLE public.not_this (';\n"
+        )
+        self.assertEqual(summary.created_tables, {"users"})
+        self.assertEqual(summary.dropped_tables, {"Odd Name"})
+
+    def test_owner_statements_must_stand_alone_on_their_line(self):
+        self.assertRejected("SET statement_timeout = 0; ALTER TABLE public.t OWNER TO pokemon;\n")
+        self.assertRejected("ALTER TABLE public.t\n OWNER TO pokemon;\n")
+        self.assertRejected("ALTER TABLE public.t OWNER TO pokemon; SET statement_timeout = 0;\n")
+
+    def test_owner_lines_are_blanked_in_the_copy_that_is_restored(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source, target = os.path.join(folder, "in.sql"), os.path.join(folder, "out.sql")
+            with open(source, "wb") as handle:
+                handle.write(b"SET statement_timeout = 0;\nALTER TABLE public.t OWNER TO pokemon;\n-- end\n")
+            summary = check_restore_sql(source)
+            write_without_owner_lines(source, target, summary.owner_lines)
+            with open(target, "rb") as handle:
+                self.assertEqual(handle.read(), b"SET statement_timeout = 0;\n\n-- end\n")
 
     # -- structural problems ------------------------------------------------------
 

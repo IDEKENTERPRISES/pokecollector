@@ -1,3 +1,5 @@
+import asyncio
+import json
 import os
 import subprocess
 import tempfile
@@ -66,6 +68,49 @@ class BackupCommandTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp_dir.cleanup()
+
+    def _download(self, include="full", returncode=0):
+        def fake_pg_dump(command, **_kwargs):
+            Path(command[command.index("-f") + 1]).write_bytes(b"-- dump\n")
+            return subprocess.CompletedProcess(command, returncode, "", "boom")
+
+        with patch.object(backup_api, "BACKUP_DIR", self.temp_dir.name), \
+             patch.object(backup_api, "get_db_params", return_value=self.params), \
+             patch.object(backup_api.subprocess, "run", side_effect=fake_pg_dump) as run:
+            return backup_api.download_backup(include=include, current_user=self.admin), run
+
+    def test_downloads_carry_no_ownership_or_grants(self):
+        for include in ("full", "cards"):
+            _, run = self._download(include)
+            self.assertIn("--no-owner", run.call_args.args[0])
+            self.assertIn("--no-privileges", run.call_args.args[0])
+
+    def test_the_downloaded_dump_is_removed_after_it_is_sent_or_the_client_leaves(self):
+        async def receive():
+            return {"type": "http.disconnect"}
+
+        for failing in (False, True):
+            with self.subTest(client_left=failing):
+                response, _ = self._download()
+                sent = []
+
+                async def send(message):
+                    if failing and message["type"] == "http.response.body":
+                        raise OSError("client left")
+                    sent.append(message)
+
+                self.assertTrue(Path(response.path).exists())
+                scope = {"type": "http", "method": "GET", "headers": []}
+                try:
+                    asyncio.run(response(scope, receive, send))
+                except Exception:
+                    self.assertTrue(failing)
+                self.assertFalse(Path(response.path).exists())
+
+    def test_a_failed_dump_leaves_no_file_behind(self):
+        with self.assertRaises(HTTPException):
+            self._download(returncode=1)
+        self.assertEqual(list(Path(self.temp_dir.name).iterdir()), [])
 
     def test_non_admin_cannot_download_a_backup(self):
         trainer = SimpleNamespace(role="trainer")
@@ -170,9 +215,12 @@ class RestoreBackupTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(clear_keys.stop)
         # No live PostgreSQL here: nothing depends on the dump, and the post-restore
         # steps are covered in test_restore_schema.py.
-        plan = patch.object(backup_api.restore_schema, "plan_restore_drops", return_value=[])
-        self.plan_drops = plan.start()
+        plan = patch.object(backup_api.restore_schema, "plan_restore", return_value=backup_api.restore_schema.RestorePlan())
+        self.plan_restore = plan.start()
         self.addCleanup(plan.stop)
+        safety = patch.object(backup_api, "create_pre_restore_backup", return_value=Path("pre-restore-x.sql"))
+        self.safety_backup = safety.start()
+        self.addCleanup(safety.stop)
         recreate = patch.object(backup_api, "_recreate_schema")
         self.recreate = recreate.start()
         self.addCleanup(recreate.stop)
@@ -212,10 +260,11 @@ class RestoreBackupTests(unittest.IsolatedAsyncioTestCase):
     def _remaining_files(self):
         return list(Path(self.temp_dir.name).iterdir())
 
-    async def _restore(self, upload, password=None, multi_user=False, user=None):
+    async def _restore(self, upload, password=None, multi_user=False, user=None, confirm_tables=None):
         with patch.object(backup_api, "multi_user_enabled", return_value=multi_user):
             return await backup_api.restore_backup(
-                upload, password=password, current_user=user or self.admin, db=None
+                upload, password=password, confirm_tables=confirm_tables,
+                current_user=user or self.admin, db=None,
             )
 
     async def _restore_and_wait(self, *args, **kwargs):
@@ -312,6 +361,56 @@ class RestoreBackupTests(unittest.IsolatedAsyncioTestCase):
         run_mock.assert_not_called()
         self.assertEqual(self._remaining_files(), [])
 
+    async def test_a_restore_that_would_empty_other_tables_needs_them_named(self):
+        self.plan_restore.return_value = backup_api.restore_schema.RestorePlan(
+            drop_first=["collection", "wishlist"], emptied=["collection", "wishlist"]
+        )
+        backup_dir, params, run = self._patches(subprocess.CompletedProcess([], 0, "", ""))
+        with backup_dir, params, run as run_mock:
+            for named in (None, "", "collection", "yes"):
+                with self.subTest(named=named):
+                    response = await self._restore(ChunkedUpload(VALID_SQL), confirm_tables=named)
+                    self.assertEqual(response.status_code, 409)
+                    detail = json.loads(response.body)["detail"]
+                    self.assertEqual(detail["code"], "restore_needs_confirmation")
+                    self.assertEqual(detail["tables"], ["collection", "wishlist"])
+                    self.assertEqual(backup_api.restore_status(current_user=self.admin)["state"], "idle")
+                    self.assertEqual(self._remaining_files(), [])
+            run_mock.assert_not_called()
+            self.safety_backup.assert_not_called()
+
+            result, status = await self._restore_and_wait(
+                ChunkedUpload(VALID_SQL), confirm_tables="wishlist, collection"
+            )
+        self.assertEqual((result["state"], status["state"]), ("running", "done"))
+
+    async def test_restore_is_refused_when_the_live_database_cannot_be_checked(self):
+        self.plan_restore.side_effect = OSError("no database")
+        backup_dir, params, run = self._patches(subprocess.CompletedProcess([], 0, "", ""))
+        with backup_dir, params, run as run_mock, self.assertRaises(HTTPException) as raised:
+            await self._restore(ChunkedUpload(VALID_SQL))
+        self.assertEqual(raised.exception.status_code, 500)
+        run_mock.assert_not_called()
+        self.assertEqual(self._remaining_files(), [])
+
+    def test_the_starter_can_still_read_the_outcome_after_sessions_end(self):
+        from services.auth import create_access_token
+
+        request = SimpleNamespace(url=SimpleNamespace(path="/api/backup/restore/status"))
+        token = create_access_token({"sub": "7"})
+        with backup_api._restore_lock:
+            backup_api._restore_state.update(
+                state="done", started_by=7, requires_token=True, finished_at=backup_api._now_iso()
+            )
+        with patch.object(backup_api, "get_current_user", side_effect=HTTPException(status_code=401)):
+            self.assertEqual(backup_api._restore_status_user(request=request, token=token, db=None).id, 7)
+            with self.assertRaises(HTTPException):
+                backup_api._restore_status_user(request=request, token=None, db=None)
+            with backup_api._restore_lock:
+                backup_api._restore_state["finished_at"] = "2020-01-01T00:00:00+00:00"
+            with self.assertRaises(HTTPException):
+                backup_api._restore_status_user(request=request, token=token, db=None)
+
     async def test_restore_requires_the_admin_password_when_logins_are_enabled(self):
         admin = SimpleNamespace(role="admin", hashed_password=hash_password("correct horse battery"))
         backup_dir, params, run = self._patches(subprocess.CompletedProcess([], 0, "", ""))
@@ -383,7 +482,7 @@ class RestoreBackupTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(running["state"], "running")
             self.assertTrue(running["started_at"])
             self.assertIsNone(running["finished_at"])
-            self.assertEqual(set(running), {"state", "started_at", "finished_at", "error"})
+            self.assertEqual(set(running), {"state", "started_at", "finished_at", "error", "safety_backup"})
             self.assertTrue(status_file(self.temp_dir.name).is_file())
             # psql is still reading the upload while it runs.
             self.assertEqual(len(self._uploads_left()), 1)

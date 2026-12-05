@@ -360,7 +360,7 @@ def create_pre_wipe_backup(database_url: str | None = None, directory: Path | No
             "pg_dump",
             "-h", params["host"], "-p", params["port"], "-U", params["user"], "-d", params["dbname"],
             "-f", str(temp),
-            "--clean", "--if-exists",
+            "--clean", "--if-exists", "--no-owner", "--no-privileges",
             "--exclude-table-data", "image_cache",
         ]
         result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=900)

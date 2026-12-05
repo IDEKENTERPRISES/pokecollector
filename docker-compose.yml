@@ -36,7 +36,8 @@ services:
     container_name: pokemonlocal-backend
     restart: unless-stopped
     environment:
-      DATABASE_URL: postgresql://pokemon:${POSTGRES_PASSWORD:-changeme}@postgres:5432/pokemon_tcg
+      # Optional: sign in as a role that is not a superuser (docs/DEPLOYMENT.md). Unset keeps the "pokemon" superuser.
+      DATABASE_URL: postgresql://${POSTGRES_APP_USER:-pokemon}:${POSTGRES_APP_PASSWORD:-${POSTGRES_PASSWORD:-changeme}}@postgres:5432/pokemon_tcg
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
@@ -61,6 +62,7 @@ services:
       PRE_UPGRADE_BACKUP_REQUIRED: ${PRE_UPGRADE_BACKUP_REQUIRED:-true}
       PRE_UPGRADE_BACKUP_KEEP: ${PRE_UPGRADE_BACKUP_KEEP:-10}
       RESTORE_TIMEOUT_SECONDS: ${RESTORE_TIMEOUT_SECONDS:-3600}
+      PRE_RESTORE_BACKUP_KEEP: ${PRE_RESTORE_BACKUP_KEEP:-5}
       POKEDEX_IMAGE_CACHE_DIR: /app/data/pokedex-images
       SCAN_UPLOAD_DIR: /app/data/scan-uploads
       SCAN_TRACE_DIR: ${SCAN_TRACE_DIR:-}

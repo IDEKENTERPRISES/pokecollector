@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from jose import JWTError
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -24,7 +24,8 @@ from services.audit import record_audit
 from services.auth import decode_token, verify_password
 from services import restore_schema
 from services.postgres_cli import parse_database_url
-from services.restore_sql_guard import RestoreSqlRejected, check_restore_sql
+from services.pre_restore_backup import PreRestoreBackupFailed, create_pre_restore_backup
+from services.restore_sql_guard import RestoreSqlRejected, check_restore_sql, write_without_owner_lines
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -34,6 +35,8 @@ DATABASE_URL = os.getenv("DATABASE_URL", "")
 RESTORE_CHUNK_SIZE = 1024 * 1024
 DEFAULT_RESTORE_TIMEOUT_SECONDS = 3600
 RESTORE_STATE_FILENAME = "restore_status.json"
+# A finished restore signs everyone out; this long, its starter may still read how it ended.
+RESTORE_STATUS_GRACE_SECONDS = 600
 _IDLE_RESTORE_STATE = {
     "state": "idle",
     "started_at": None,
@@ -41,6 +44,7 @@ _IDLE_RESTORE_STATE = {
     "error": None,
     "started_by": None,
     "requires_token": False,
+    "safety_backup": None,
 }
 _restore_lock = threading.Lock()
 _restore_state: dict = dict(_IDLE_RESTORE_STATE)
@@ -104,6 +108,23 @@ def get_db_params():
     return parse_database_url(DATABASE_URL)
 
 
+class _DeleteAfterSendResponse(FileResponse):
+    """A download dump holds password hashes and keys: remove it once it has been sent (or the client left)."""
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            _remove_file(Path(self.path))
+
+
+def _remove_file(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("Could not remove temporary file %s", path, exc_info=True)
+
+
 @router.get("/download")
 def download_backup(
     include: str = Query(
@@ -121,7 +142,8 @@ def download_backup(
         raise HTTPException(status_code=500, detail="Database URL not configured")
 
     groups = [group.strip() for group in include.split(",") if group.strip()]
-    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    # Microseconds: each request streams and then deletes its own file.
+    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     filename = f"pokemon_tcg_backup_{timestamp}.sql"
     filepath = os.path.join(BACKUP_DIR, filename)
 
@@ -137,6 +159,9 @@ def download_backup(
         "-f", filepath,
         "--clean",
         "--if-exists",
+        # No ownership or grants, so the file restores under whichever database role the app uses.
+        "--no-owner",
+        "--no-privileges",
     ]
 
     if "full" in groups:
@@ -154,6 +179,7 @@ def download_backup(
         for table in tables:
             cmd.extend(["-t", table])
 
+    handed_off = False
     try:
         result = subprocess.run(
             cmd,
@@ -167,17 +193,22 @@ def download_backup(
             logger.error("pg_dump failed: %s", result.stderr)
             raise HTTPException(status_code=500, detail="Backup failed. See the server log for details.")
 
-        return FileResponse(
+        response = _DeleteAfterSendResponse(
             filepath,
             media_type="application/sql",
             filename=filename,
             headers={"Content-Disposition": f"attachment; filename={filename}"},
         )
+        handed_off = True
+        return response
 
     except subprocess.TimeoutExpired:
         raise HTTPException(status_code=500, detail="Backup timed out")
     except FileNotFoundError:
         raise HTTPException(status_code=500, detail="pg_dump not found")
+    finally:
+        if not handed_off:
+            _remove_file(Path(filepath))
 
 
 def _clear_idempotency_keys() -> None:
@@ -215,7 +246,7 @@ def _restore_state_file() -> Path:
 
 
 def _public_restore_state(state: dict) -> dict:
-    return {key: state.get(key) for key in ("state", "started_at", "finished_at", "error")}
+    return {key: state.get(key) for key in ("state", "started_at", "finished_at", "error", "safety_backup")}
 
 
 def _save_restore_state(state: dict) -> None:
@@ -316,11 +347,7 @@ def _execute_restore(
     try:
         _recreate_schema()
         if dropped_tables:
-            logger.info(
-                "Restore: recreated %s (dropped before the restore because they depend on "
-                "tables in the backup)",
-                ", ".join(dropped_tables),
-            )
+            logger.info("Restore: recreated %s, empty (confirmed by the administrator)", ", ".join(dropped_tables))
     except Exception:
         logger.exception("Schema update after restore failed")
         schema_error = (
@@ -336,24 +363,122 @@ def _execute_restore(
 
 
 def _run_restore_job(
-    restore_path: Path, command: list[str], env: dict, timeout: int, params: dict | None = None
+    restore_path: Path,
+    command: list[str],
+    env: dict,
+    timeout: int,
+    params: dict,
+    drop_first: list[str],
+    owner_lines: set[int],
 ) -> None:
-    """Background thread: run psql, delete the upload, then record the outcome."""
+    """Background thread: safety dump, psql, delete the upload, then record the outcome."""
     state, error = "failed", "Restore failed: see the server log for details"
     try:
-        dropped: list[str] = []
-        if params:
-            # Same transaction as the dump (psql --single-transaction), so a failure
-            # rolls the drops back with everything else.
-            dropped = restore_schema.plan_restore_drops(restore_path, params)
-            command = restore_schema.with_drops(command, dropped)
-        state, error = _execute_restore(command, env, timeout, dropped)
-    finally:
+        # Nothing is touched unless the current data has been saved first.
         try:
-            restore_path.unlink(missing_ok=True)
-        except OSError:
-            logger.warning("Could not remove temporary restore file %s", restore_path, exc_info=True)
+            saved = create_pre_restore_backup(params, BACKUP_DIR, timeout)
+        except PreRestoreBackupFailed as exc:
+            error = str(exc)
+            return
+        logger.info("Saved the current database to %s before restoring", saved.name)
+        with _restore_lock:
+            _restore_state["safety_backup"] = saved.name
+        if owner_lines:
+            # Restored objects belong to the role restoring them (docs/DEPLOYMENT.md, database role).
+            prepared = restore_path.with_name(f"{restore_path.stem}_prepared.sql")
+            try:
+                write_without_owner_lines(restore_path, prepared, owner_lines)
+                os.replace(prepared, restore_path)
+            finally:
+                _remove_file(prepared)
+        # Same transaction as the dump (psql --single-transaction), so a failure
+        # rolls the drops back with everything else.
+        command = restore_schema.restore_command(command, drop_first)
+        state, error = _execute_restore(command, env, timeout, drop_first)
+    except Exception:
+        logger.exception("Restore job failed")
+    finally:
+        _remove_file(restore_path)
         _finish_restore(state, error)
+
+
+def _confirmation_needed(emptied: list[str]) -> JSONResponse:
+    """409: the restore would lose rows the backup does not hold; the admin must name them to go on."""
+    return JSONResponse(status_code=409, content={"detail": {
+        "code": "restore_needs_confirmation",
+        "message": (
+            "This backup does not contain everything that depends on it. Restoring it would empty these "
+            f"tables: {', '.join(emptied)}. Confirm those tables to restore anyway."
+        ),
+        "tables": emptied,
+    }})
+
+
+def _plan_restore(restore_path: Path, params: dict):
+    """Check the dump and what it would do to the live database: (summary, plan).
+
+    Raises HTTPException when the file is not acceptable or the database cannot be read.
+    """
+    try:
+        summary = check_restore_sql(restore_path)
+    except RestoreSqlRejected as exc:
+        logger.warning("Rejected restore file: %s", exc)
+        raise HTTPException(
+            status_code=400,
+            detail=f"This file is not a plain PostgreSQL backup made by this app ({exc}).",
+        ) from None
+    try:
+        plan = restore_schema.plan_restore(summary.created_tables, summary.dropped_tables, params)
+    except Exception:
+        logger.error("Could not check the live database before a restore", exc_info=True)
+        raise HTTPException(
+            status_code=500, detail="Could not check the current database, so nothing was restored."
+        ) from None
+    return summary, plan
+
+
+def _start_restore_thread(restore_path: Path, params: dict, summary, plan) -> int:
+    """Save the state and start the job for an accepted restore file. Returns the timeout."""
+    env = os.environ.copy()
+    env["PGPASSWORD"] = params["password"]
+    command = [
+        "psql",
+        "-h", params["host"],
+        "-p", params["port"],
+        "-U", params["user"],
+        "-d", params["dbname"],
+        "--no-psqlrc",
+        "-v", "ON_ERROR_STOP=1",
+        "--single-transaction",
+        "-f", str(restore_path),
+    ]
+    timeout = _restore_timeout_seconds()
+    with _restore_lock:
+        snapshot = dict(_restore_state)
+    _save_restore_state(snapshot)
+    thread = threading.Thread(
+        target=_run_restore_job,
+        args=(restore_path, command, env, timeout, params, plan.drop_first, summary.owner_lines),
+        name="backup-restore",
+        daemon=True,
+    )
+    thread.start()
+    return timeout
+
+
+def _confirmed(plan, confirm_tables) -> bool:
+    """Whether every table the restore would empty was named by the administrator."""
+    named = confirm_tables if isinstance(confirm_tables, (list, tuple)) else []
+    return set(plan.emptied) <= set(named)
+
+
+def _finished_recently(state: dict) -> bool:
+    try:
+        finished = datetime.datetime.fromisoformat(state.get("finished_at") or "")
+    except ValueError:
+        return False
+    age = datetime.datetime.now(datetime.timezone.utc) - finished
+    return age.total_seconds() < RESTORE_STATUS_GRACE_SECONDS
 
 
 def _restore_status_user(
@@ -366,13 +491,15 @@ def _restore_status_user(
     A full restore drops and recreates the tables inside one transaction, so a normal
     lookup in `users` would wait until the restore commits. While the restore started
     by this administrator is running, the signed token alone is enough to read its status.
+    The same holds for a few minutes after it ends, because it ends every session.
     """
     with _restore_lock:
         running = _restore_state["state"] == "running"
+        recent = running or _finished_recently(_restore_state)
         starter = _restore_state.get("started_by")
         needs_token = _restore_state.get("requires_token")
-    if running and starter is not None:
-        if not needs_token and not token:
+    if recent and starter is not None:
+        if running and not needs_token and not token:
             return SimpleNamespace(role="admin", id=starter)
         if token:
             try:
@@ -387,6 +514,7 @@ def _restore_status_user(
 async def restore_backup(
     file: UploadFile = File(...),
     password: str | None = Form(None),
+    confirm_tables: str | None = Form(None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -397,6 +525,11 @@ async def restore_backup(
     must be plain pg_dump output (see services.restore_sql_guard). A full restore can
     take longer than a reverse proxy waits, so this returns 202 at once; poll
     GET /restore/status for the outcome.
+
+    The current database is saved to a pre-restore-<UTC>.sql backup first, and every
+    session ends. A backup that would leave other tables empty is answered with 409
+    ``restore_needs_confirmation``; send it again with ``confirm_tables`` (comma
+    separated) naming them.
     """
     if current_user.role != "admin":
         raise HTTPException(status_code=403, detail="Admin access required")
@@ -424,6 +557,7 @@ async def restore_backup(
             error=None,
             started_by=getattr(current_user, "id", None),
             requires_token=bool(multi_user),
+            safety_backup=None,
         )
         job_id = _restore_state["started_at"]
 
@@ -445,39 +579,11 @@ async def restore_backup(
                 uploaded_bytes += len(chunk)
         if uploaded_bytes == 0:
             raise HTTPException(status_code=400, detail="Backup file is empty")
-        try:
-            await run_in_threadpool(check_restore_sql, restore_path)
-        except RestoreSqlRejected as exc:
-            logger.warning("Rejected restore upload: %s", exc)
-            raise HTTPException(
-                status_code=400,
-                detail=f"This file is not a plain PostgreSQL backup made by this app ({exc}).",
-            ) from None
-
-        env = os.environ.copy()
-        env["PGPASSWORD"] = params["password"]
-        command = [
-            "psql",
-            "-h", params["host"],
-            "-p", params["port"],
-            "-U", params["user"],
-            "-d", params["dbname"],
-            "--no-psqlrc",
-            "-v", "ON_ERROR_STOP=1",
-            "--single-transaction",
-            "-f", str(restore_path),
-        ]
-        timeout = _restore_timeout_seconds()
-        with _restore_lock:
-            snapshot = dict(_restore_state)
-        _save_restore_state(snapshot)
-        thread = threading.Thread(
-            target=_run_restore_job,
-            args=(restore_path, command, env, timeout, params),
-            name="backup-restore",
-            daemon=True,
-        )
-        thread.start()
+        summary, plan = await run_in_threadpool(_plan_restore, restore_path, params)
+        named = [name.strip() for name in confirm_tables.split(",")] if isinstance(confirm_tables, str) else []
+        if not _confirmed(plan, named):
+            return _confirmation_needed(plan.emptied)
+        timeout = _start_restore_thread(restore_path, params, summary, plan)
         handed_off = True
         logger.info("Database restore started (timeout %s s)", timeout)
         return {"message": "Restore started", "job_id": job_id, "state": "running"}
@@ -502,7 +608,7 @@ def restore_status(current_user: User = Depends(_restore_status_user)):
     return _public_restore_state(_load_restore_state())
 
 
-# ── Server backups: the .sql files in the backups folder (pre-wipe, pre-upgrade, downloads) ──────────
+# ── Server backups: the .sql files in the backups folder (pre-wipe, pre-restore, pre-upgrade) ──────────
 
 _SERVER_BACKUP_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.sql$")
 _TEMP_BACKUP_PREFIXES = ("restore_",)  # uploads being restored (removed when the job ends)
@@ -513,6 +619,8 @@ def _server_backup_kind(name: str) -> str:
         return "pre-wipe"
     if name.startswith("pre_upgrade_"):
         return "pre-upgrade"
+    if name.startswith("pre-restore-"):
+        return "pre-restore"
     if name.startswith("pokemon_tcg_backup_"):
         return "download"
     return "other"
@@ -573,6 +681,7 @@ def resolve_server_backup(name: str) -> Path:
 class ServerRestoreRequest(BaseModel):
     filename: str
     password: str | None = None
+    confirm_tables: list[str] | None = None
 
 
 @router.get("/server")
@@ -637,6 +746,7 @@ async def restore_server_backup(
             error=None,
             started_by=getattr(current_user, "id", None),
             requires_token=bool(multi_user),
+            safety_backup=None,
         )
         job_id = _restore_state["started_at"]
 
@@ -647,40 +757,12 @@ async def restore_server_backup(
         restore_path = Path(raw_restore_path)
         with os.fdopen(restore_fd, "wb") as destination, open(source, "rb") as origin:
             shutil.copyfileobj(origin, destination, RESTORE_CHUNK_SIZE)
-        try:
-            await run_in_threadpool(check_restore_sql, restore_path)
-        except RestoreSqlRejected as exc:
-            logger.warning("Rejected server backup %s: %s", source.name, exc)
-            raise HTTPException(
-                status_code=400,
-                detail=f"This file is not a plain PostgreSQL backup made by this app ({exc}).",
-            ) from None
-        env = os.environ.copy()
-        env["PGPASSWORD"] = params["password"]
-        command = [
-            "psql",
-            "-h", params["host"],
-            "-p", params["port"],
-            "-U", params["user"],
-            "-d", params["dbname"],
-            "--no-psqlrc",
-            "-v", "ON_ERROR_STOP=1",
-            "--single-transaction",
-            "-f", str(restore_path),
-        ]
-        timeout = _restore_timeout_seconds()
-        with _restore_lock:
-            snapshot = dict(_restore_state)
-        _save_restore_state(snapshot)
+        summary, plan = await run_in_threadpool(_plan_restore, restore_path, params)
+        if not _confirmed(plan, body.confirm_tables):
+            return _confirmation_needed(plan.emptied)
         # Audited before the job starts: a full restore replaces the audit log with the backup's own copy.
         record_audit(db, "backup.restore", request=request, actor=current_user, target_type="backup", target_id=source.name)
-        thread = threading.Thread(
-            target=_run_restore_job,
-            args=(restore_path, command, env, timeout, params),
-            name="backup-restore",
-            daemon=True,
-        )
-        thread.start()
+        timeout = _start_restore_thread(restore_path, params, summary, plan)
         handed_off = True
         logger.info("Database restore of server backup %s started (timeout %s s)", source.name, timeout)
         return {"message": "Restore started", "job_id": job_id, "state": "running", "filename": source.name}

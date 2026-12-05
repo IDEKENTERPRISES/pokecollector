@@ -150,9 +150,9 @@ class BackupPostgresTests(unittest.TestCase):
 
     def test_sql_error_rolls_back_every_statement_and_removes_upload(self):
         broken_dump = b"""
-            DELETE FROM restore_marker;
-            INSERT INTO restore_marker VALUES ('partially-restored');
-            SELECT 1 / 0;
+            DROP TABLE IF EXISTS public.restore_marker;
+            CREATE TABLE public.restore_marker (value text);
+            ALTER TABLE ONLY public.does_not_exist ADD CONSTRAINT x PRIMARY KEY (value);
         """
         backup_dir, params = self._api_patches()
         with backup_dir, params:
@@ -166,7 +166,7 @@ class BackupPostgresTests(unittest.TestCase):
             cursor.execute("SELECT value FROM restore_marker")
             self.assertEqual(cursor.fetchone()[0], "from-backup")
         self.assertEqual(
-            [path for path in Path(self.temp_dir.name).iterdir() if path.name.startswith("restore_")],
+            [path for path in Path(self.temp_dir.name).iterdir() if path.name.startswith("restore_") and path.suffix == ".sql"],
             [],
         )
 
@@ -208,12 +208,20 @@ class BackupPostgresTests(unittest.TestCase):
             recreate = MagicMock(side_effect=self._recreate_newer_tables)
             mark_dirty = MagicMock()
             with patch.object(backup_api, "_recreate_schema", recreate),                     patch.object(backup_api, "_mark_all_users_dirty", mark_dirty):
-                asyncio.run(
+                refused = asyncio.run(
                     backup_api.restore_backup(ChunkedUpload(dump_bytes), current_user=self.admin)
+                )
+                self.assertEqual(refused.status_code, 409)
+                asyncio.run(
+                    backup_api.restore_backup(
+                        ChunkedUpload(dump_bytes), confirm_tables="app_progress,app_progress_item",
+                        current_user=self.admin,
+                    )
                 )
                 status = self._wait_for_restore()
 
         self.assertEqual(status["state"], "done", status)
+        self.assertTrue((Path(self.temp_dir.name) / status["safety_backup"]).stat().st_size)
         recreate.assert_called_once_with()
         mark_dirty.assert_called_once_with()
         with self._connect(self.params) as connection, connection.cursor() as cursor:
@@ -231,12 +239,15 @@ class BackupPostgresTests(unittest.TestCase):
         broken_dump = b"""
             DROP TABLE IF EXISTS public.app_user;
             CREATE TABLE public.app_user (id integer NOT NULL);
-            ALTER TABLE public.does_not_exist ADD COLUMN x integer;
+            ALTER TABLE ONLY public.does_not_exist ADD CONSTRAINT x PRIMARY KEY (id);
         """
         backup_dir, params = self._api_patches()
         with backup_dir, params,                 patch.object(backup_api, "_recreate_schema") as recreate,                 patch.object(backup_api, "_mark_all_users_dirty") as mark_dirty:
             asyncio.run(
-                backup_api.restore_backup(ChunkedUpload(broken_dump), current_user=self.admin)
+                backup_api.restore_backup(
+                    ChunkedUpload(broken_dump), confirm_tables="app_progress,app_progress_item",
+                    current_user=self.admin,
+                )
             )
             status = self._wait_for_restore()
 

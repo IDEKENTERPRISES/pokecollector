@@ -466,7 +466,7 @@ classification lives in `services/data_wipe.py` (`WIPE_TABLES` / `KEEP_TABLES`);
 
 `GET /api/backup/server` lists the `.sql` files in the backups folder (admin only),
 `GET /api/backup/server/download?filename=` streams one and
-`POST /api/backup/server/restore` (`{filename, password}`) starts the normal
+`POST /api/backup/server/restore` (`{filename, password, confirm_tables}`) starts the normal
 restore job from a copy of it (same guard, timeout, status and lock). File names
 are bare names only (`^[A-Za-z0-9][A-Za-z0-9._-]*\.sql$`, no `..`, no symlinks,
 regular file directly in the folder). Download and restore write `backup.download`
@@ -489,6 +489,19 @@ successful restore the endpoint also deletes every row in `idempotency_keys`
 longer exist, and replaying one would silently drop the add. After a manual
 `psql` restore run `DELETE FROM idempotency_keys;`. The table is not part of
 the selective backup groups but is included in full dumps.
+
+Before the job starts, `services/restore_sql_guard.py` accepts only the
+statements and function calls a `pg_dump` of this schema contains (a new schema
+feature, such as a function in a column default, must be added there), and
+`services/restore_schema.py` works out which live tables the restore would leave
+empty. If there are any, the endpoint answers 409
+(`detail.code = restore_needs_confirmation`, `detail.tables`) until the request
+names them in `confirm_tables` (comma separated in the upload form, a list in the
+server restore). The job then writes `pre-restore-<UTC>.sql` (aborting if it
+cannot; `PRE_RESTORE_BACKUP_KEEP`, default 5), blanks `OWNER TO` lines, and
+deletes `user_sessions` inside the restore transaction. The status adds
+`safety_backup` (the file name), and its starter can still read it for ten
+minutes after the job ends. All dumps are made with `--no-owner --no-privileges`.
 
 ### Automatic Pre-upgrade Backup
 

@@ -45,7 +45,8 @@ class ServerBackupTests(unittest.IsolatedAsyncioTestCase):
             patch.object(backup_api, "_clear_idempotency_keys"),
             patch.object(backup_api, "_recreate_schema"),
             patch.object(backup_api, "_mark_all_users_dirty"),
-            patch.object(backup_api.restore_schema, "plan_restore_drops", return_value=[]),
+            patch.object(backup_api.restore_schema, "plan_restore", return_value=backup_api.restore_schema.RestorePlan()),
+            patch.object(backup_api, "create_pre_restore_backup", return_value=Path("pre-restore-x.sql")),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -78,8 +79,8 @@ class ServerBackupTests(unittest.IsolatedAsyncioTestCase):
         os.utime(path, (stamp, stamp))
         return path
 
-    async def restore(self, filename, password="pw", user=None, multi_user=True):
-        body = backup_api.ServerRestoreRequest(filename=filename, password=password)
+    async def restore(self, filename, password="pw", user=None, multi_user=True, confirm_tables=None):
+        body = backup_api.ServerRestoreRequest(filename=filename, password=password, confirm_tables=confirm_tables)
         with patch.object(backup_api, "multi_user_enabled", return_value=multi_user):
             return await backup_api.restore_server_backup(body, None, user or self.admin, self.db)
 
@@ -201,11 +202,27 @@ class ServerBackupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen["content"], VALID_SQL)
         self.assertNotEqual(seen["copy"], original)
         self.assertIn("--single-transaction", seen["command"])
+        self.assertEqual(seen["command"][-1], backup_api.restore_schema.CLEAR_SESSIONS_SQL)
         self.assertIn("ON_ERROR_STOP=1", seen["command"])
         self.assertTrue(original.exists())  # the backup itself is never deleted
         self.assertFalse(seen["copy"].exists())  # the temporary copy is
         entry = self.db.query(AuditLog).one()
         self.assertEqual((entry.action, entry.target_id), ("backup.restore", "pre-wipe-20261118T120000Z.sql"))
+
+    async def test_a_restore_that_would_empty_other_tables_needs_them_named(self):
+        self.make("a.sql", VALID_SQL)
+        plan = backup_api.restore_schema.RestorePlan(drop_first=["collection"], emptied=["collection"])
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with patch.object(backup_api.restore_schema, "plan_restore", return_value=plan), \
+             patch.object(backup_api.subprocess, "run", return_value=done) as run:
+            response = await self.restore("a.sql")
+            self.assertEqual(response.status_code, 409)
+            run.assert_not_called()
+            self.assertEqual(self.db.query(AuditLog).count(), 0)
+            self.assertEqual([p.name for p in self.dir.iterdir()], ["a.sql"])
+            result = await self.restore("a.sql", confirm_tables=["collection"])
+            self.assertEqual(self._wait()["state"], "done")
+        self.assertEqual(result["state"], "running")
 
     async def test_restore_is_refused_while_one_is_running(self):
         self.make("a.sql", VALID_SQL)

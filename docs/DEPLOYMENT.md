@@ -170,10 +170,32 @@ all, restore from the server instead (this is the same command the app runs):
 docker exec -i <postgres container> psql -U pokemon -d pokemon_tcg --single-transaction -v ON_ERROR_STOP=1 < backup.sql
 ```
 
+### What a restore from Settings does first, and last
+
+- **Only dumps like the app's own are accepted.** The file is checked before
+  `psql` sees it: plain `pg_dump` statements for this schema only. A dump with
+  views, functions, triggers, grants or anything else is refused; restore such a
+  file from the server if you trust it.
+- **Other data is not emptied silently.** A partial (group) backup, or a backup
+  older than newer tables, can only be restored by dropping the tables that
+  depend on it, which then come back **empty**. The app names those tables and
+  does nothing until the administrator types `DELETE` to confirm. A full backup of
+  the same version needs no confirmation.
+- **A safety copy is made.** The current database is dumped to
+  `pre-restore-<UTC>.sql` in the backups folder (without image cache rows). If
+  that fails, nothing is restored. The newest `PRE_RESTORE_BACKUP_KEEP` (default
+  5) are kept; each is a full dump, so allow the disk space. To undo a restore,
+  restore that file under Settings > Data & sync > Server backups.
+- **Everyone is signed out.** Sessions are deleted in the restore's own
+  transaction, so a session that was ended since the backup cannot come back.
+- Ownership statements in the file are skipped: restored tables belong to the
+  database role the app uses.
+
 After a successful restore the app also
 clears its stored idempotency keys; after a manual `psql` restore, run
 `DELETE FROM idempotency_keys;` yourself so a retried request cannot be
-mistaken for one that was already applied.
+mistaken for one that was already applied, and `DELETE FROM user_sessions;` so
+ended sessions do not come back.
 
 Selective backup groups are useful for targeted exports, but they may depend on
 rows outside their group and do not currently include every newer feature
@@ -292,7 +314,9 @@ again. The scan upload folder is not in the backup; the scan traces were never d
 Settings > Data & sync > **Server backups** (administrators only) lists the `.sql`
 files in the backups folder (`/app/backups`), newest first, with name, kind, date
 and size: the `pre-wipe-<UTC>.sql` made by a wipe of all user data, the
-`pre_upgrade_*` files made before an upgrade, and earlier downloads. Hidden and
+`pre-restore-<UTC>.sql` copies made before a restore and the `pre_upgrade_*` files
+made before an upgrade. A dump made by **Download Backup** is deleted from the
+server once it has been sent (older ones stay until you remove them). Hidden and
 temporary files, `restore_status.json` and anything that is not a `.sql` file are
 not listed.
 
@@ -311,6 +335,62 @@ replaces the audit log with the backup's own copy).
 A restore also brings back the backup's `data_epoch`. Phones that had already seen
 a wipe (and reset) will see a changed epoch and reset again, which is intended;
 they only need to sign in again.
+
+## A database role that is not a superuser
+
+By default the app signs in to PostgreSQL as `pokemon`, the superuser the
+database container was created with. A superuser can read and write files and run
+programs in that container, so a flaw in the app reaches that far too. Switching
+is **optional** and nothing switches by itself. The app needs no superuser rights
+for startup migrations, backups, wipes or restores once the role owns its tables.
+
+The commands use the container names of `docker-compose.yml`
+(`pokemonlocal-postgres`; the nonprod stack's is
+`pokemonlocal-nonprod-postgres`). Try the test stack first.
+
+**Switch**
+
+1. Deploy a version that has `scripts/setup-db-app-role.sh` and take a full
+   backup (Settings > Download Backup). Keep it.
+2. Choose a new password: letters, digits and `. _ ~ -` only, **different** from
+   `POSTGRES_PASSWORD`. For example `openssl rand -hex 24`.
+3. On the Docker host, with a copy of the script, create the role. This changes
+   only roles and ownership, no data, in one transaction, and the running app
+   keeps working:
+
+   ```bash
+   docker exec -i -e APP_DB_PASSWORD='<new password>' pokemonlocal-postgres sh < scripts/setup-db-app-role.sh
+   ```
+
+4. Set `POSTGRES_APP_USER=pokemon_app` and `POSTGRES_APP_PASSWORD=<new password>`
+   in the stack's environment (Portainer: the stack's environment variables; plain
+   compose: `.env`). Leave `POSTGRES_PASSWORD` as it is. Redeploy.
+5. Check: the backend log shows a normal start, you can sign in, and this prints
+   `pokemon_app` only (the app's connections):
+
+   ```bash
+   docker exec pokemonlocal-postgres psql -U pokemon -d pokemon_tcg -tAc "select distinct usename from pg_stat_activity where datname = 'pokemon_tcg' and client_addr is not null"
+   ```
+
+If the `pokemon` password is still `changeme`, change it too
+(`ALTER ROLE pokemon PASSWORD '…'` in `psql`, then update `POSTGRES_PASSWORD`):
+otherwise the app container could still sign in as the superuser.
+
+**Roll back**: remove `POSTGRES_APP_USER` and `POSTGRES_APP_PASSWORD` and
+redeploy. The superuser can use everything the new role owns, so nothing else is
+needed. To switch again later, run step 3 again first: tables created or restored
+in the meantime belong to `pokemon`, and the script hands them over.
+
+**Good to know**
+
+- A fresh install works the same way: start it once, then follow the steps.
+- A `psql` restore you run on the server as `pokemon` makes the restored tables
+  `pokemon`'s again. Either run it as the app role
+  (`PGPASSWORD=… psql -h localhost -U pokemon_app …`) or run step 3 again after it.
+- Upgrading PostgreSQL by dump and restore does not copy roles: run step 3 on the
+  new server.
+- To remove the role entirely: roll back first, then
+  `REASSIGN OWNED BY pokemon_app TO pokemon; DROP OWNED BY pokemon_app; DROP ROLE pokemon_app;`.
 
 ## Test stack (nonprod)
 
