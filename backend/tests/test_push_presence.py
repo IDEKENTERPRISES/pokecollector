@@ -7,7 +7,7 @@ from tests.test_push import APPLE, DEPS_AVAILABLE, FCM, MOZILLA, PushDatabaseTes
 
 if DEPS_AVAILABLE:
     from api import push as push_api
-    from models import NotificationQueue, PushSubscription
+    from models import NotificationQueue, PushSubscription, UserAchievement
     from services import notifications
     from services import push as push_service
 
@@ -122,18 +122,86 @@ class PushPresenceTests(PushDatabaseTestCase):
         with self.assertRaises(ValueError):
             push_api.PushPresenceRequest(endpoint=APPLE, state="asleep")
 
-    def test_in_app_notification_still_created_when_push_is_skipped(self):
-        self.presence(self.add_sub(), "foreground", 5)
-        notifications.queue_announcement(self.db, self.user.id, 1, "Free packs", "Open the app", "/collection")
-        self.db.commit()
+    # --- what the queue does for a device with the app open ---------------------------------
+
+    def flush(self, now=None):
+        """`now` for the queue only; presence is judged against the real clock."""
+        now = now or datetime.datetime.utcnow() + datetime.timedelta(seconds=1)
         with patch.object(push_service, "get_or_create_vapid_keys", return_value=(object(), "pub")), \
                 patch.object(push_service, "webpush") as sender:
-            notifications.flush_due(self.db, now=datetime.datetime.utcnow() + datetime.timedelta(minutes=1))
-        sender.assert_not_called()
-        row = self.db.query(NotificationQueue).filter_by(user_id=self.user.id, category="announcements").one()
-        self.assertEqual(row.details["title"], "Free packs")  # the entry the app lists is still there
-        self.assertIsNotNone(row.sent_at)
+            notifications.flush_due(self.db, now=now)
+        return sender, now
 
+    def queued(self, category):
+        self.db.expire_all()
+        return self.db.query(NotificationQueue).filter_by(user_id=self.user.id, category=category).one()
+
+    def test_in_app_category_is_held_while_the_app_is_open(self):
+        sub = self.add_sub()
+        self.presence(sub, "foreground", 5)
+        self.db.add(UserAchievement(user_id=self.user.id, achievement_id="first"))
+        notifications.enqueue(self.db, self.user.id, "badges", "badge:first")
+        self.db.commit()
+        sender, now = self.flush()
+        sender.assert_not_called()
+        row = self.queued("badges")
+        self.assertIsNone(row.sent_at)  # a skipped push is not a sent one
+        self.assertGreater(row.send_after, now)
+        # The in-app record the trainer sees: the badge is still waiting for its unlock sheet.
+        self.assertIsNone(self.db.query(UserAchievement).filter_by(user_id=self.user.id).one().seen_at)
+        # Once the app is closed the push goes out.
+        self.presence(sub, "background")
+        sender, _now = self.flush(row.send_after)
+        sender.assert_called_once()
+        self.assertIsNotNone(self.queued("badges").sent_at)
+
+    def test_held_row_is_dropped_once_the_news_was_seen_in_the_app(self):
+        self.presence(self.add_sub(), "foreground", 5)
+        self.db.add(UserAchievement(user_id=self.user.id, achievement_id="first"))
+        notifications.enqueue(self.db, self.user.id, "badges", "badge:first")
+        self.db.commit()
+        self.flush()
+        self.db.query(UserAchievement).update({"seen_at": datetime.datetime.utcnow()})
+        self.db.commit()
+        sender, _now = self.flush(self.queued("badges").send_after)
+        sender.assert_not_called()
+        self.assertIsNotNone(self.queued("badges").sent_at)
+
+    def test_row_counts_as_sent_when_another_device_got_it(self):
+        self.presence(self.add_sub(endpoint=APPLE), "foreground", 5)
+        self.add_sub(endpoint=FCM)
+        self.db.add(UserAchievement(user_id=self.user.id, achievement_id="first"))
+        notifications.enqueue(self.db, self.user.id, "badges", "badge:first")
+        self.db.commit()
+        sender, _now = self.flush()
+        self.assertEqual(sender.call_count, 1)
+        self.assertIsNotNone(self.queued("badges").sent_at)
+
+    def test_push_only_categories_are_sent_with_the_app_open(self):
+        self.presence(self.add_sub(), "foreground", 5)
+        notifications.queue_announcement(self.db, self.user.id, 1, "Free packs", "Open the app", "/collection")
+        notifications.enqueue(self.db, self.user.id, "wishlist_alerts", "card:x", details={"name": "Pikachu"})
+        notifications.enqueue(self.db, self.user.id, "goal_milestones", "goal:1", details={})
+        self.db.commit()
+        sender, _now = self.flush()
+        self.assertEqual(sender.call_count, 3)
+        for category in ("announcements", "wishlist_alerts", "goal_milestones"):
+            self.assertIsNotNone(self.queued(category).sent_at)
+
+    def test_direct_price_alert_is_sent_with_the_app_open(self):
+        self.presence(self.add_sub(), "foreground", 5)
+        with patch.object(push_service, "webpush") as sender:
+            push_service.send_price_alert(self.db, self.user.id, "Pikachu", 2.0, 1.0, "above")
+        sender.assert_called_once()
+
+    def test_which_notifications_may_wait_for_the_app_to_close(self):
+        skip = notifications.may_skip_in_foreground
+        waits = {c for c in notifications.CATEGORIES if skip(c, {"kind": "offer"})}
+        self.assertEqual(waits, {"scans_ready", "badges", "swap_offers", "weekly_recap", "wrapped"})
+        self.assertTrue(skip("swap_offers", {"kind": "counter"}))
+        for kind in ("accepted", "swapped", "completed", "declined", "cancelled", None):
+            self.assertFalse(skip("swap_offers", {"kind": kind}))
+        self.assertFalse(skip("unknown"))
 
 if __name__ == "__main__":
     unittest.main()

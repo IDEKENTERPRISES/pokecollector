@@ -165,7 +165,7 @@ class AdminNotificationTests(unittest.TestCase):
         self.assertEqual(row.send_after, dt.datetime(2026, 11, 13, 8, 0))
         sent = []
 
-        def fake_send(_db, user_id, payload):
+        def fake_send(_db, user_id, payload, force=False):
             sent.append((user_id, payload))
             return {"sent": 1, "removed": 0}
 
@@ -187,7 +187,7 @@ class AdminNotificationTests(unittest.TestCase):
         db.commit()
         sent = []
 
-        def fake_send(_db, user_id, payload):
+        def fake_send(_db, user_id, payload, force=False):
             sent.append(payload)
             return {"sent": 1, "removed": 0}
 
@@ -219,7 +219,7 @@ class AdminNotificationTests(unittest.TestCase):
         sent = []
         with patch(
             "services.notifications.push.send_to_user",
-            side_effect=lambda _d, u, p: sent.append(u) or {"sent": 1, "removed": 0},
+            side_effect=lambda _d, u, p, force=False: sent.append(u) or {"sent": 1, "removed": 0},
         ):
             notifications.flush_due(db, now=night)
         self.assertEqual(sorted(sent), sorted([self.ids["misty"], self.ids["brock"]]))
@@ -237,7 +237,7 @@ class AdminNotificationTests(unittest.TestCase):
         sent = []
         with patch(
             "services.notifications.push.send_to_user",
-            side_effect=lambda _d, u, p: sent.append(u) or {"sent": 1, "removed": 0},
+            side_effect=lambda _d, u, p, force=False: sent.append(u) or {"sent": 1, "removed": 0},
         ):
             notifications.flush_due(db, now=dt.datetime(2026, 11, 12, 2, 0))
         self.assertEqual(sent, [self.ids["misty"]])

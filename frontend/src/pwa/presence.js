@@ -17,22 +17,48 @@ function authHeaders() {
   return headers
 }
 
-// sendBeacon cannot carry the Authorization header, so a keepalive fetch does the "background" report: it
-// also survives the page closing.
-async function report(state) {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+// The endpoint seen last, so the "background" report needs no lookup first: iOS can suspend the page right
+// after it is hidden, and anything still waiting on a promise then never runs.
+let knownEndpoint = null
+// Counts state changes, so a "foreground" lookup that finishes after the page was hidden sends nothing.
+let latest = 0
+
+// sendBeacon cannot carry the Authorization header, so a keepalive fetch does the report: it also survives
+// the page closing.
+function post(endpoint, state) {
+  const request = fetch(URL, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: JSON.stringify({ endpoint, state }),
+    keepalive: true,
+  })
+  // best effort: a missed report only means the server holds or sends a push on older information
+  request?.catch?.(() => {})
+}
+
+async function lookUpAndPost(state, sequence) {
   try {
     const subscription = await getCurrentSubscription()
-    if (!subscription?.endpoint) return // no push on this device: nothing to suppress
-    await fetch(URL, {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify({ endpoint: subscription.endpoint, state }),
-      keepalive: true,
-    })
+    knownEndpoint = subscription?.endpoint || null
+    if (!knownEndpoint || sequence !== latest) return // no push on this device, or the state moved on
+    post(knownEndpoint, state)
   } catch {
-    // best effort: a missed report only means the device gets a push it could have skipped
+    // best effort
   }
+}
+
+function report(state) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+  latest += 1
+  if (state === 'background' && knownEndpoint) {
+    try {
+      post(knownEndpoint, state) // sent inside the event handler, before anything is awaited
+    } catch {
+      // best effort
+    }
+    return
+  }
+  lookUpAndPost(state, latest)
 }
 
 // Starts reporting: "foreground" when the page is visible and every 30 s while it stays visible,

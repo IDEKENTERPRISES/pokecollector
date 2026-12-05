@@ -322,9 +322,10 @@ def record_presence(db: Session, user_id: int, endpoint: str, state: str) -> boo
 def send_to_user(db: Session, user_id: int, payload: dict | str, force: bool = False) -> dict:
     """Send a payload (dict or prepared JSON string) to every subscription of the user.
 
-    A device that has the app open (see `is_in_foreground`) is skipped: the app shows the news itself, and
-    skipping happens here on the server so that no push goes out that would show nothing (iOS can drop a
-    subscription whose pushes show no notification). `force` sends to every device (test sends).
+    Unless `force` is set, a device that has the app open (see `is_in_foreground`) is skipped. Only skip news
+    the app shows itself (`notifications.may_skip_in_foreground`); anything else must pass `force`, as must
+    test sends. Skipping happens here on the server so that no push goes out that would show nothing (iOS can
+    drop a subscription whose pushes show no notification).
     """
     body = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     if len(body.encode("utf-8")) > MAX_PAYLOAD_BYTES:
@@ -362,4 +363,4 @@ def send_price_alert(
     db: Session, user_id: int, card_name: str, price: float, threshold: float, alert_type: str
 ) -> dict:
     """Notify a user's devices about a wishlist price alert. Price and threshold are deliberately not sent."""
-    return send_to_user(db, user_id, build_price_alert_payload(card_name))
+    return send_to_user(db, user_id, build_price_alert_payload(card_name), force=True)  # nothing in the app announces it

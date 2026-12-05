@@ -611,6 +611,8 @@ FastAPI's own validation `422` keeps its array `detail`; the two are told apart 
 
 Optional Web Push for wishlist price alerts, sent next to Telegram from `check_wishlist_alerts`. A push failure never stops Telegram or the alert loop. Design: [PWA_OFFLINE_DESIGN.md](PWA_OFFLINE_DESIGN.md) §6.7.
 
+`push.send_to_user` skips a device that has the app open unless `force=True`. Queued notifications pass `force` unless the app shows the same news itself (`notifications.may_skip_in_foreground`, [PWA.md](PWA.md#while-the-app-is-open)); `send_price_alert` and the test notification always force.
+
 All routes need a signed-in user (`backend/api/push.py`, prefix `/api/push`):
 
 | Route | Purpose |
