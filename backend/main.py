@@ -15,11 +15,13 @@ from services.request_origin import allowed_origins_from_env, is_cross_site_unau
 from services.client_ip import client_ip
 from services.validation_errors import request_validation_exception_handler
 from services.api_info import API_FEATURES, API_LEVEL
+from services.debug_logging import quiet_http_client_loggers
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
 )
+quiet_http_client_loggers()
 logger = logging.getLogger(__name__)
 
 # Rate limiter: keyed on the real client address (the TCP peer is always a proxy), with

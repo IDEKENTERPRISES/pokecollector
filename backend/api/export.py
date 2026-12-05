@@ -5,6 +5,7 @@ from api.auth import get_current_user
 from database import get_db
 from services.card_values import effective_market_price, normalize_price_field
 from services.card_visibility import visible_any_card_filter
+from services.csv_safety import escape_csv_row
 from services.printing_details import format_printing_details_csv
 from models import CollectionItem, Card, User
 import io
@@ -77,7 +78,7 @@ def export_csv(
         display_purchase_price = _convert_eur(item.purchase_price, exchange_rate, currency)
         total_value = round((display_current_price or 0) * item.quantity, 2)
 
-        writer.writerow([
+        writer.writerow(escape_csv_row([
             card.id,
             card.name,
             set_name,
@@ -92,7 +93,7 @@ def export_csv(
             display_current_price or "",
             total_value,
             item.added_at.strftime("%Y-%m-%d") if item.added_at else "",
-        ])
+        ]))
 
     output.seek(0)
     filename = f"pokemon_collection_{datetime.date.today().isoformat()}.csv"

@@ -64,6 +64,13 @@ def is_configured(db=None, user_id=None) -> bool:
     return bool(token and chat_id)
 
 
+def _describe_failure(error: Exception) -> str:
+    """Say what went wrong without the exception text, which contains the bot token's URL."""
+    if isinstance(error, httpx.HTTPStatusError):
+        return f"HTTP {error.response.status_code}"
+    return type(error).__name__
+
+
 def send_message(text: str, db=None, user_id=None) -> bool:
     """Send a message via Telegram Bot API."""
     if not telegram_enabled():
@@ -88,7 +95,7 @@ def send_message(text: str, db=None, user_id=None) -> bool:
             response.raise_for_status()
             return True
     except Exception as e:
-        logger.error(f"Failed to send Telegram message: {e}")
+        logger.error("Failed to send Telegram message: %s", _describe_failure(e))
         return False
 
 

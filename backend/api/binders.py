@@ -30,6 +30,7 @@ from services.collection_csv import normalize_collection_variant
 from services.printing_detail_tags import printing_detail_keys
 from services.printing_details import normalize_printing_details, parse_printing_details_csv
 from services.binder_csv import BINDER_CSV_DUPLICATE_QUANTITY_ERROR, combine_binder_required_quantity
+from services.csv_safety import escape_csv_row, unescape_csv_cell
 from services.binder_allocations import (
     collection_binder_allocated_card_counts,
     collection_binder_allocation_counts,
@@ -2330,7 +2331,7 @@ def export_binder_csv(
             if not is_visible:
                 continue
         set_ref = card.set_ref
-        writer.writerow({
+        writer.writerow(escape_csv_row({
             "set_code": (set_ref.abbreviation if set_ref and set_ref.abbreviation else card.set_id),
             "number": card.number,
             "required_quantity": _safe_required_quantity(entry.required_quantity),
@@ -2343,7 +2344,7 @@ def export_binder_csv(
             ),
             "collection_item_id": entry.collection_item_id or "",
             **_csv_position_cells(positions, entry, layout),
-        })
+        }))
 
     filename = f"binder-{binder_id}.csv"
     return StreamingResponse(
@@ -2418,7 +2419,7 @@ async def import_binder_csv(
             ),
         )
 
-    csv_rows = list(reader)
+    csv_rows = [{key: unescape_csv_cell(value) for key, value in row.items()} for row in reader]
     # Pockets are numbered with the size the CSV was made with. A new (empty) binder adopts that
     # size so pages look identical; a binder that already holds cards keeps its own layout and the
     # page / pocket numbers are read against it. Older files without pocket_size use the binder's.
