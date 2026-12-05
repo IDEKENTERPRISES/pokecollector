@@ -305,7 +305,7 @@ class DataWipeTests(unittest.TestCase):
     def test_env_admin_is_recreated_and_can_log_in(self):
         report = self.wipe()
         admin = self.db.query(User).one()
-        self.assertEqual((admin.username, admin.role, admin.is_active, admin.must_change_password), ("boss", "admin", True, False))
+        self.assertEqual((admin.username, admin.role, admin.is_active, admin.must_change_password), ("boss", "admin", True, True))
         self.assertTrue(verify_password("env-secret-pw", admin.hashed_password))
         self.assertFalse(verify_password("old-pw", admin.hashed_password))
         self.assertEqual(report["admin_username"], "boss")

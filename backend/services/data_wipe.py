@@ -2,6 +2,7 @@
 
 Deletes every user and everything they own, keeps the server's own settings and the card
 catalogue, then recreates the single administrator from ``ADMIN_USERNAME`` / ``ADMIN_PASSWORD``.
+That password is temporary: the administrator has to replace it at the first sign-in.
 This is the most destructive operation in the app, so the order is fixed and every step that
 can fail runs *before* anything is deleted:
 
@@ -518,7 +519,7 @@ def wipe_all_user_data(
                     raise WipeRefused("A wipe is already running.", code="busy")
             _delete_rows(db)
             db.expunge_all()  # the deleted accounts must not linger in the session's identity map
-            admin = User(username=username, hashed_password=password_hash, role="admin", is_active=True, must_change_password=False)
+            admin = User(username=username, hashed_password=password_hash, role="admin", is_active=True, must_change_password=True)
             db.add(admin)
             db.flush()
             carried = dict(scanner_settings)

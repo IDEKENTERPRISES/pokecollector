@@ -2,9 +2,12 @@ import unittest
 
 from services.client_ip import client_ip_from
 from services.login_throttle import (
+    DEVICE_MAX_FAILURES,
     IP_MAX_FAILURES,
     IP_WINDOW_SECONDS,
+    PAIR_MAX_FAILURES,
     USER_MAX_FAILURES,
+    USER_WINDOW_SECONDS,
     LoginThrottle,
 )
 
@@ -17,6 +20,7 @@ try:
     import main
     from database import Base, get_db
     from models import User
+    from services import login_device
     from services.auth import hash_password
     from services.login_throttle import login_throttle
     DEPS_AVAILABLE = True
@@ -82,8 +86,9 @@ class LoginThrottleTests(unittest.TestCase):
         self.assertEqual(self.throttle.retry_after("2.2.2.2", "misty"), 0)
 
     def test_window_expires(self):
-        for _ in range(IP_MAX_FAILURES):
-            self.throttle.record_failure("1.1.1.1", "ash")
+        for index in range(IP_MAX_FAILURES):
+            self.throttle.record_failure("1.1.1.1", f"user{index}")
+        self.assertGreater(self.throttle.retry_after("1.1.1.1", "ash"), 0)
         self.clock.now += IP_WINDOW_SECONDS + 1
         self.assertEqual(self.throttle.retry_after("1.1.1.1", "ash"), 0)
 
@@ -99,6 +104,46 @@ class LoginThrottleTests(unittest.TestCase):
             self.throttle.record_failure(f"9.9.9.{index}", "Ash")
         self.assertGreater(self.throttle.retry_after("8.8.8.8", "ash"), 0)
         self.assertEqual(self.throttle.retry_after("8.8.8.8", "misty"), 0)
+
+    def test_one_address_cannot_fill_a_username_counter(self):
+        # Keep trying for a long time, as fast as the throttle allows.
+        for _ in range(400):
+            if not self.throttle.retry_after("1.1.1.1", "ash"):
+                self.throttle.record_failure("1.1.1.1", "ash")
+            self.assertEqual(self.throttle.retry_after("2.2.2.2", "ash"), 0)
+            self.clock.now += 20
+
+    def test_address_and_username_limit_outlasts_the_address_window(self):
+        for _ in range(PAIR_MAX_FAILURES):
+            self.throttle.record_failure("1.1.1.1", "ash")
+        self.clock.now += IP_WINDOW_SECONDS + 1
+        self.assertGreater(self.throttle.retry_after("1.1.1.1", "ash"), 0)
+        self.assertEqual(self.throttle.retry_after("1.1.1.1", "misty"), 0)
+        self.clock.now += USER_WINDOW_SECONDS
+        self.assertEqual(self.throttle.retry_after("1.1.1.1", "ash"), 0)
+
+    def test_ipv6_addresses_in_one_block_share_a_counter(self):
+        for index in range(IP_MAX_FAILURES):
+            self.throttle.record_failure(f"2001:db8:1:2::{index + 1}", f"user{index}")
+        self.assertGreater(self.throttle.retry_after("2001:db8:1:2::ffff", "ash"), 0)
+        self.assertEqual(self.throttle.retry_after("2001:db8:1:3::1", "ash"), 0)
+
+    def test_known_device_passes_the_username_limit_but_has_its_own(self):
+        for index in range(USER_MAX_FAILURES):
+            self.throttle.record_failure(f"9.9.9.{index}", "ash")
+        self.assertGreater(self.throttle.retry_after("8.8.8.8", "ash"), 0)
+        self.assertEqual(self.throttle.retry_after("8.8.8.8", "ash", "dev1"), 0)
+        for index in range(DEVICE_MAX_FAILURES):
+            self.throttle.record_failure(f"7.7.7.{index}", "ash", "dev1")
+        self.assertGreater(self.throttle.retry_after("8.8.8.8", "ash", "dev1"), 0)
+        self.assertEqual(self.throttle.retry_after("8.8.8.8", "ash", "dev2"), 0)
+
+    def test_without_the_address_and_username_limit_only_the_address_limit_applies(self):
+        throttle = LoginThrottle(clock=self.clock, pair_max_failures=None)
+        for _ in range(PAIR_MAX_FAILURES):
+            throttle.record_failure("1.1.1.1", "1.1.1.1")
+        self.clock.now += IP_WINDOW_SECONDS + 1
+        self.assertEqual(throttle.retry_after("1.1.1.1", "1.1.1.1"), 0)
 
     def test_success_clears_the_username_counter(self):
         for _ in range(USER_MAX_FAILURES - 1):
@@ -160,6 +205,44 @@ class LoginRateLimitIntegrationTests(unittest.TestCase):
         # A different person (different forwarded address) can still sign in.
         ok = self._login("correct horse battery", "8.8.8.2")
         self.assertEqual(ok.status_code, 200)
+
+    def _fill_username_counter(self):
+        for index in range(USER_MAX_FAILURES):
+            login_throttle.record_failure(f"9.9.9.{index}", "ash")
+
+    def test_a_browser_that_signed_in_before_is_not_locked_out_by_others(self):
+        first = self._login("correct horse battery", "8.8.8.2")
+        cookie = first.headers["set-cookie"].lower()
+        for flag in ("httponly", "samesite=lax", "path=/api/auth/login"):
+            self.assertIn(flag, cookie)
+        self.assertNotIn("secure", cookie)
+        self._fill_username_counter()
+
+        # Same browser (it keeps the cookie), new address.
+        self.assertEqual(self._login("correct horse battery", "8.8.8.3").status_code, 200)
+        # A browser without the cookie waits.
+        self.client.cookies.clear()
+        self.assertEqual(self._login("correct horse battery", "8.8.8.3").status_code, 429)
+
+    def test_cookie_is_secure_behind_https(self):
+        response = self.client.post(
+            "/api/auth/login",
+            data={"username": "ash", "password": "correct horse battery"},
+            headers={"X-Forwarded-For": "8.8.8.2", "X-Forwarded-Proto": "https"},
+        )
+        self.assertIn("secure", response.headers["set-cookie"].lower())
+
+    def test_a_forged_or_borrowed_cookie_does_not_count(self):
+        self._fill_username_counter()
+        for value in (
+            "abc.9999999999.def",
+            "ünïcode",
+            login_device.issue("misty"),
+            login_device.issue("ash", now=0),
+        ):
+            self.assertIsNone(login_device.read(value, "ash"), value)
+        self.client.cookies.set(login_device.cookie_name("ash"), login_device.issue("misty"))
+        self.assertEqual(self._login("correct horse battery", "8.8.8.3").status_code, 429)
 
     def test_successful_logins_are_not_counted_against_the_limit(self):
         for _ in range(IP_MAX_FAILURES + 5):

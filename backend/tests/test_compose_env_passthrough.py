@@ -25,6 +25,10 @@ class ComposeEnvPassthroughTests(unittest.TestCase):
             self.active_lines("docker-compose.portainer.yml"),
         )
 
+    def test_public_stacks_are_pinned_to_multi_user_mode(self):
+        self.assertIn("USER_MODE: multi", self.active_lines("docker-compose.portainer.yml"))
+        self.assertNotIn("USER_MODE", "\n".join(self.active_lines("docker-compose.nonprod.yml")))
+
     def test_nonprod_file_does_not_override_them(self):
         lines = "\n".join(self.active_lines("docker-compose.nonprod.yml"))
         self.assertNotIn("DEFAULT_CURRENCY", lines)

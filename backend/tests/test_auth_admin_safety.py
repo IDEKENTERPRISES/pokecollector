@@ -213,6 +213,22 @@ class BootstrapAdminTests(unittest.TestCase):
     def tearDown(self):
         self.db.close()
 
+    def _bootstrap_log(self, env):
+        env = {"ADMIN_USERNAME": "admin", "ADMIN_BOOTSTRAP_LOG": "true", "GEMINI_API_KEY": "", **env}
+        with patch.dict(os.environ, env), self.assertLogs("services.auth", level="INFO") as logs:
+            bootstrap_admin(self.db)
+        return "\n".join(logs.output)
+
+    def test_a_password_from_the_environment_is_never_logged(self):
+        output = self._bootstrap_log({"ADMIN_PASSWORD": "chosen-by-the-operator"})
+        self.assertNotIn("chosen-by-the-operator", output)
+        self.assertIn("ADMIN_PASSWORD", output)
+
+    def test_a_generated_password_is_still_shown_on_first_start(self):
+        with patch("services.auth.secrets.token_urlsafe", return_value="generated-once"):
+            output = self._bootstrap_log({"ADMIN_PASSWORD": ""})
+        self.assertIn("generated-once", output)
+
     def test_first_start_imports_the_gemini_environment_key_once(self):
         env = {
             "ADMIN_USERNAME": "admin",

@@ -62,7 +62,7 @@ const en = {
     keepList: 'Server settings (including the scanner connection and "Picture match first"), the card catalogue, prices, the image cache, sync history, the audit log, picture indexes and matcher models, backups, and the sign-in and push keys. Scan photos and diagnostics (the matcher\'s real-photo test set) are never deleted.',
     backupNote: 'A backup file named pre-wipe-<date>.sql is saved in the backups folder first. Restore it from Settings > Data & sync > Server backups if you change your mind.',
     afterNote: 'Every device is signed out. Phones that were offline drop their queued changes without sending them the next time they reach the server.',
-    envAdmin: 'You will sign in again as "{name}" with the ADMIN_PASSWORD of the server.',
+    envAdmin: 'You will sign in again as "{name}" with the ADMIN_PASSWORD of the server, then choose a new password.',
     typePhrase: 'Type {phrase} to confirm',
     password: 'Your password',
     button: 'Wipe all user data',
@@ -72,7 +72,7 @@ const en = {
     doneRows: '{n} rows were deleted.',
     doneBackup: 'Backup: {file}. Find it under Settings > Data & sync > Server backups, where you can download it or restore it.',
     doneFileErrors: '{n} files could not be removed; see the server log.',
-    doneLogin: 'Sign in again as "{name}" with the ADMIN_PASSWORD of the server.',
+    doneLogin: 'Sign in again as "{name}" with the ADMIN_PASSWORD of the server, then choose a new password.',
     signOut: 'Sign out',
   },
 

@@ -212,7 +212,8 @@ installation without touching the server's own configuration.
 in the stack's environment. The wipe is refused (and the panel says why) when
 either is missing: the new administrator gets exactly that password, so without
 it nobody could sign in. Nothing else is needed; after the wipe sign in as that
-user.
+user. The password from the environment is temporary: you must choose a new one
+at that first sign-in.
 
 **What goes**
 

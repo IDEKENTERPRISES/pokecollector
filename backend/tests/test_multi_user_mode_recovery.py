@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 try:
     from fastapi import HTTPException
@@ -148,6 +148,15 @@ class MultiUserModeRecoveryTests(unittest.TestCase):
             )
         self.assertEqual(exc.exception.status_code, 409)
         self.assertFalse(get_auth_mode(db=self.db)["multi_user"])
+
+    def test_pinned_multi_user_mode_refuses_anonymous_requests_whatever_the_database_says(self):
+        from api.auth import get_current_user
+
+        db = MagicMock()
+        with patch.dict("os.environ", {"USER_MODE": "multi"}), patch("api.auth.get_setting", return_value="false"):
+            with self.assertRaises(HTTPException) as ctx:
+                get_current_user(token=None, db=db)
+        self.assertEqual(ctx.exception.status_code, 401)
 
     def test_user_mode_parsing(self):
         for val in ["single", "SINGLE", " single ", "single-user", "single_user"]:
