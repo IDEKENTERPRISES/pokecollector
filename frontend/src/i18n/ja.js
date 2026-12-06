@@ -648,6 +648,8 @@ const ja = {
     languageDesc: 'アプリ言語を変更',
     currency: '通貨',
     currencyDesc: '価格表示',
+    timeZone: 'タイムゾーン',
+    timeZoneDesc: '毎日のチェックインとストリークの日付の基準',
     priceType: '価格タイプ',
     priceTypeDesc: '表示する Cardmarket 価格',
     tcgdexSyncLanguages: 'TCGdex 同期言語',

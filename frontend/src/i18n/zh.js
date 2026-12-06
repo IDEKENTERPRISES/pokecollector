@@ -648,6 +648,8 @@ const zh = {
     languageDesc: '更改应用语言',
     currency: '货币',
     currencyDesc: '价格显示',
+    timeZone: '时区',
+    timeZoneDesc: '每日签到和连续天数按哪一天计算',
     priceType: '价格类型',
     priceTypeDesc: '显示哪种 Cardmarket 价格',
     tcgdexSyncLanguages: 'TCGdex 同步语言',

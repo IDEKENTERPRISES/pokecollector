@@ -249,15 +249,14 @@ Code: `backend/services/progress/` (`state.py`, `evaluator.py`, `listeners.py`, 
 - `progress_nightly_job` at 03:30 server time marks every active user dirty: the safety net for anything the listeners missed.
 
 **Check-in**
-- `POST /api/progress/checkin` takes `{time_zone, dates: ["YYYY-MM-DD", …]}`. It holds up to 14 local dates: today, plus days the app was opened offline.
-- It stores the time zone and upserts `user_daily_activity`.
-- It rejects dates in the future (with a 1-day allowance for time zones) and dates older than 14 days.
-- It returns `{local_date, days_recorded}`.
+- `POST /api/progress/checkin` is server-side only: the server decides the day. It counts **today**, the server's clock converted to the trainer's `time_zone` setting, as a day the app was opened.
+- The body is optional. Old app versions still send `{time_zone, dates: [...]}`; the `dates` are ignored and nothing is backfilled. A phone that was offline simply gets no credit for those days; a check-in replayed later counts for the day it reaches the server, or does nothing if that day already has one.
+- It is idempotent per day (repeat calls raise `opens` on the one row) and returns `{local_date, days_recorded}`.
+- The trainer's time zone is the `user_settings` key `time_zone` (an IANA name). Check-ins never change it. A client-sent `time_zone` is only used once, to seed a trainer who has none stored; with none valid the zone is `Europe/London`. Trainers change it in Settings (`PUT /api/settings/`, validated against IANA names).
+- Past check-ins and streaks are kept as they are.
 
 **Check-in, client side**
-- A small module `frontend/src/progress/checkin.js` keeps a per-user list of pending local dates in `localStorage`. The current user is always known on start, including the degraded offline start.
-- It adds today's local date on start and on return to the foreground, and sends the list when online, dropping what the server accepted.
-- It never shows an error and never blocks start-up.
+- `frontend/src/progress/checkin.js` calls the endpoint on start and on each return to the foreground when online, with the device's time zone as the first-time suggestion. It keeps no queue and sends no dates; a pending-date list left by an older app version is deleted. It never shows an error and never blocks start-up.
 
 **Own events (debug and later phases)**
 - `GET /api/progress/events?limit=50` returns the current user's own events, newest first.

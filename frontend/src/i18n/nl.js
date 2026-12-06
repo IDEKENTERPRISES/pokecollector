@@ -646,6 +646,8 @@ const nl = {
     languageDesc: 'Verander de app taal',
     currency: 'Valuta',
     currencyDesc: 'Prijsweergave',
+    timeZone: 'Tijdzone',
+    timeZoneDesc: 'Welke dag telt voor je dagelijkse check-in en reeks',
     priceType: 'Prijstype',
     priceTypeDesc: 'Welke Cardmarket prijs wordt weergegeven',
     tcgdexSyncLanguages: 'TCGdex Sync Talen',

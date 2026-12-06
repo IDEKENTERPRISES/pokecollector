@@ -1068,6 +1068,24 @@ export default function Settings() {
 
   const currentLang = settings.language || 'en'
   const currentAppLang = currentLang === 'zh' ? 'zh-cn' : currentLang
+  const deviceTimeZone = (() => {
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/London' } catch { return 'Europe/London' }
+  })()
+  const currentTimeZone = settings.time_zone || 'Europe/London'
+  const timeZoneOptions = (() => {
+    let zones = []
+    try { zones = Intl.supportedValuesOf('timeZone') } catch { zones = [] }
+    const all = new Set([...zones, currentTimeZone, deviceTimeZone])
+    return [...all].sort().map(zone => ({ value: zone, label: zone.replace(/_/g, ' ') }))
+  })()
+  const handleTimeZoneChange = async val => {
+    try {
+      await updateSettings({ time_zone: val })
+      toast.success(t('settings.saved'))
+    } catch {
+      toast.error(t('settings.saveFailed'))
+    }
+  }
   const currentCurrency = settings.currency || 'EUR'
   const currentPriceType = settings.price_primary || 'trend'
   const currencyOptions = (() => {
@@ -1476,6 +1494,13 @@ export default function Settings() {
                   value={currentCurrency}
                   options={currencyOptions}
                   onChange={handleCurrencyChange}
+                />
+              </SettingsRow>
+              <SettingsRow label={t('settings.timeZone')} description={t('settings.timeZoneDesc')}>
+                <SelectControl
+                  value={currentTimeZone}
+                  options={timeZoneOptions}
+                  onChange={handleTimeZoneChange}
                 />
               </SettingsRow>
               <SettingsRow label={t('settings.priceType')} description={t('settings.priceTypeDesc')}>

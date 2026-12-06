@@ -648,6 +648,8 @@ const ko = {
     languageDesc: '앱 언어 변경',
     currency: '통화',
     currencyDesc: '가격 표시',
+    timeZone: '시간대',
+    timeZoneDesc: '일일 체크인과 연속 기록에 적용되는 날짜 기준',
     priceType: '가격 유형',
     priceTypeDesc: '표시할 Cardmarket 가격',
     tcgdexSyncLanguages: 'TCGdex 동기화 언어',

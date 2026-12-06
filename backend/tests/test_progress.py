@@ -325,51 +325,58 @@ class ListenerTests(ProgressTestBase):
 class CheckinTests(ProgressTestBase):
     NOW = datetime.datetime(2026, 10, 28, 12, 0, 0)
 
-    def checkin(self, tz="Europe/London", dates=("2026-10-28",)):
-        return record_checkin(self.db, self.user.id, tz, list(dates), now=self.NOW)
+    def checkin(self, tz="Europe/London", now=None):
+        return record_checkin(self.db, self.user.id, tz, now=now or self.NOW)
 
-    def test_stores_time_zone_and_dates_idempotently(self):
-        result = self.checkin(dates=("2026-10-26", "2026-10-28"))
-        self.assertEqual(result, {"local_date": "2026-10-28", "days_recorded": 2})
-        again = self.checkin(dates=("2026-10-26", "2026-10-28"))
-        self.assertEqual(again["days_recorded"], 2)
+    def zone_value(self):
+        return self.db.query(UserSetting).filter_by(user_id=self.user.id, key="time_zone").one().value
 
-        setting = self.db.query(UserSetting).filter_by(user_id=self.user.id, key="time_zone").one()
-        self.assertEqual(setting.value, "Europe/London")
-        rows = {r.local_date.isoformat(): r for r in self.db.query(UserDailyActivity).filter_by(user_id=self.user.id)}
-        self.assertTrue(rows["2026-10-26"].offline)
-        self.assertEqual(rows["2026-10-26"].opens, 1)
-        self.assertFalse(rows["2026-10-28"].offline)
-        self.assertEqual(rows["2026-10-28"].opens, 2)
+    def test_counts_today_once_per_day(self):
+        self.assertEqual(self.checkin(), {"local_date": "2026-10-28", "days_recorded": 1})
+        again = self.checkin()
+        self.assertEqual(again["days_recorded"], 1)
+        row = self.db.query(UserDailyActivity).filter_by(user_id=self.user.id).one()
+        self.assertEqual(row.opens, 2)
+        self.assertFalse(row.offline)
 
-    def test_time_zone_changes_the_local_date(self):
-        result = self.checkin(tz="Pacific/Auckland", dates=("2026-10-29",))
-        self.assertEqual(result["local_date"], "2026-10-29")
-        self.assertEqual(self.db.query(UserSetting).filter_by(key="time_zone").one().value, "Pacific/Auckland")
+    def test_day_boundaries_follow_the_stored_zone(self):
+        self.db.add(UserSetting(user_id=self.user.id, key="time_zone", value="America/New_York"))
+        self.db.flush()
+        # 03:59 UTC is 23:59 the evening before in New York (EDT); 04:00 UTC is midnight.
+        before = self.checkin(now=datetime.datetime(2026, 10, 28, 3, 59, 0))
+        after = self.checkin(now=datetime.datetime(2026, 10, 28, 4, 0, 0))
+        self.assertEqual(before["local_date"], "2026-10-27")
+        self.assertEqual(after["local_date"], "2026-10-28")
+        self.assertEqual(after["days_recorded"], 2)
 
-    def test_rejects_bad_time_zones(self):
-        for bad in ("Mars/Olympus", "", None, "../etc/passwd", "x" * 100):
+    def test_check_ins_never_change_the_stored_zone(self):
+        self.checkin(tz="Europe/London")
+        self.checkin(tz="Pacific/Auckland")
+        self.checkin(tz="Mars/Olympus")
+        self.assertEqual(self.zone_value(), "Europe/London")
+
+    def test_first_check_in_seeds_the_zone_from_the_device(self):
+        self.assertEqual(self.checkin(tz="Pacific/Auckland")["local_date"], "2026-10-29")
+        self.assertEqual(self.zone_value(), "Pacific/Auckland")
+
+    def test_missing_or_bad_device_zone_falls_back_to_london(self):
+        for bad in (None, "", "Mars/Olympus", "../etc/passwd", "x" * 100):
             with self.subTest(bad=bad):
-                with self.assertRaises(CheckinError):
-                    self.checkin(tz=bad)
-        self.assertEqual(self.db.query(UserSetting).count(), 0)
+                self.db.query(UserSetting).delete()
+                self.db.flush()
+                self.checkin(tz=bad)
+                self.assertEqual(self.zone_value(), "Europe/London")
 
-    def test_rejects_dates_out_of_range(self):
-        cases = {
-            "future": ["2026-10-30"],
-            "too old": ["2026-10-13"],
-            "garbage": ["not-a-date"],
-            "empty": [],
-            "too many": [(datetime.date(2026, 10, 14) + datetime.timedelta(days=i % 14)).isoformat() for i in range(15)],
-        }
-        for name, dates in cases.items():
-            with self.subTest(name):
-                with self.assertRaises(CheckinError):
-                    self.checkin(dates=dates)
-        self.assertEqual(self.db.query(UserDailyActivity).count(), 0)
+    def test_streak_counts_consecutive_server_days(self):
+        from services.progress import daily
 
-    def test_boundaries_are_accepted(self):
-        self.assertEqual(self.checkin(dates=("2026-10-14", "2026-10-29"))["days_recorded"], 2)
+        for day in (26, 27, 28):
+            self.checkin(now=datetime.datetime(2026, 10, day, 12, 0, 0))
+        streak = daily.user_streak(self.db, self.user.id, datetime.date(2026, 10, 28))
+        self.assertEqual(streak["current"], 3)
+        # A missed day is not backfilled: 28 then 30 leaves the 29th empty.
+        self.checkin(now=datetime.datetime(2026, 10, 30, 12, 0, 0))
+        self.assertEqual(self.db.query(UserDailyActivity).filter_by(user_id=self.user.id).count(), 4)
 
 
 @unittest.skipUnless(DEPS_AVAILABLE, "FastAPI is not installed")
@@ -392,16 +399,37 @@ class ProgressApiTests(ProgressTestBase):
 
     def test_checkin_endpoint(self):
         today = datetime.datetime.utcnow().date().isoformat()
-        response = self.client.post("/api/progress/checkin", json={"time_zone": "UTC", "dates": [today]})
+        response = self.client.post("/api/progress/checkin", json={"time_zone": "UTC"})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json(), {"local_date": today, "days_recorded": 1})
 
-    def test_checkin_endpoint_rejects_bad_input(self):
-        bad_zone = self.client.post("/api/progress/checkin", json={"time_zone": "Nope/Nowhere", "dates": ["2026-10-28"]})
-        self.assertEqual(bad_zone.status_code, 400)
-        far = (datetime.datetime.utcnow() + datetime.timedelta(days=5)).date().isoformat()
-        future = self.client.post("/api/progress/checkin", json={"time_zone": "UTC", "dates": [far]})
-        self.assertEqual(future.status_code, 400)
+    def test_checkin_endpoint_ignores_client_dates(self):
+        today = datetime.datetime.utcnow().date()
+        dates = [(today - datetime.timedelta(days=i)).isoformat() for i in range(1, 15)]
+        response = self.client.post("/api/progress/checkin", json={"time_zone": "UTC", "dates": dates})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"local_date": today.isoformat(), "days_recorded": 1})
+        far = (today + datetime.timedelta(days=5)).isoformat()
+        again = self.client.post("/api/progress/checkin", json={"time_zone": "UTC", "dates": [far, "junk"]})
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual(again.json()["days_recorded"], 1)
+
+    def test_checkin_endpoint_replays_old_and_empty_bodies(self):
+        self.assertEqual(self.client.post("/api/progress/checkin", json={}).status_code, 200)
+        old = self.client.post("/api/progress/checkin", json={"time_zone": "Nope/Nowhere", "dates": ["2026-10-28"]})
+        self.assertEqual(old.status_code, 200)
+        self.assertEqual(old.json()["days_recorded"], 1)
+
+    def test_time_zone_setting_validates_and_changes_the_day(self):
+        self.client.post("/api/progress/checkin", json={"time_zone": "UTC"})
+        bad = self.client.put("/api/settings/", json={"time_zone": "Nope/Nowhere"})
+        self.assertEqual(bad.status_code, 422)
+        ok = self.client.put("/api/settings/", json={"time_zone": "Pacific/Auckland"})
+        self.assertEqual(ok.status_code, 200, ok.text)
+        self.assertEqual(ok.json()["time_zone"], "Pacific/Auckland")
+        # A later check-in with another device zone leaves the chosen zone alone.
+        self.client.post("/api/progress/checkin", json={"time_zone": "UTC"})
+        self.assertEqual(self.client.get("/api/settings/").json()["time_zone"], "Pacific/Auckland")
 
     def test_events_endpoint_returns_only_own_events_newest_first(self):
         now = datetime.datetime.utcnow()

@@ -362,7 +362,7 @@ class DailyApiTests(ProgressTestBase):
         self.addCleanup(main.app.dependency_overrides.clear)
         self.client = TestClient(main.app)
         self.today = datetime.datetime.utcnow().date()
-        self.client.post("/api/progress/checkin", json={"time_zone": "UTC", "dates": [self.today.isoformat()]})
+        self.client.post("/api/progress/checkin", json={"time_zone": "UTC"})
 
     def force_quests(self, *ids):
         original = quests.select_quests

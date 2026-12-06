@@ -642,6 +642,8 @@ const sv = {
     languageDesc: 'Ändra appspråk',
     currency: 'Valuta',
     currencyDesc: 'Prisvisning',
+    timeZone: 'Tidszon',
+    timeZoneDesc: 'Vilken dag som räknas för daglig incheckning och serie',
     priceType: 'Pristyp',
     priceTypeDesc: 'Vilket Cardmarket-pris visas',
     tcgdexSyncLanguages: 'TCGdex-synkspråk',

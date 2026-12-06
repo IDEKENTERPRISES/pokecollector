@@ -114,7 +114,7 @@ PER_USER_KEYS = {
     "set_overview_filters", "hidden_set_ids",
     "telegram_bot_token", "telegram_chat_id", "telegram_enabled",
     "price_alerts_enabled", "price_alert_threshold",
-    "gemini_api_key", "trainer_name", "portfolio_display_mode",
+    "gemini_api_key", "trainer_name", "portfolio_display_mode", "time_zone",
     "openai_api_key",
     SCANNER_PROVIDER_SETTING, *SCANNER_MODEL_SETTINGS.values(),
     *SCANNER_REQUEST_TIMEOUT_SETTINGS.values(),
@@ -248,6 +248,13 @@ def _coerce_setting_value(key: str, value) -> str:
         PICTURE_FIRST_SETTING_KEY, MATCHER_ONLY_SETTING_KEY,
     }:
         return "true" if str(value).lower() in {"true", "1", "yes", "on"} else "false"
+    if key == "time_zone":
+        from services.progress.checkin import CheckinError, validate_time_zone
+
+        try:
+            return validate_time_zone(value).key
+        except CheckinError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
     if key == "portfolio_display_mode":
         normalized = str(value).strip().lower()
         if normalized not in {"portfolio_value", "capital_invested"}:

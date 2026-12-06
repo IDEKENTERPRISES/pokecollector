@@ -17,8 +17,8 @@ router = APIRouter()
 
 
 class CheckinRequest(BaseModel):
-    time_zone: str
-    dates: List[str]
+    # Old app versions still send `dates`; they are ignored. `time_zone` only seeds a first-time zone.
+    time_zone: Optional[str] = None
 
 
 @router.post("/checkin")
@@ -27,9 +27,9 @@ def checkin(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Record the phone's time zone and the local days the app was opened."""
+    """Count today (server clock, the trainer's stored time zone) as a day the app was opened."""
     try:
-        return record_checkin(db, current_user.id, body.time_zone, body.dates)
+        return record_checkin(db, current_user.id, body.time_zone)
     except CheckinError as exc:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(exc))
