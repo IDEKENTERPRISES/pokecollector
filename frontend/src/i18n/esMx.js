@@ -648,6 +648,8 @@ const esMx = {
     languageDesc: 'Cambiar idioma de la app',
     currency: 'Moneda',
     currencyDesc: 'Visualización de precios',
+    timeZone: 'Zona horaria',
+    timeZoneDesc: 'Qué día cuenta para tu registro diario y tu racha',
     priceType: 'Tipo de precio',
     priceTypeDesc: 'Qué precio de Cardmarket se muestra',
     tcgdexSyncLanguages: 'Idiomas de sincronización TCGdex',

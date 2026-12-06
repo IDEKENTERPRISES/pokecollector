@@ -648,6 +648,8 @@ const pl = {
     languageDesc: 'Zmień język aplikacji',
     currency: 'Waluta',
     currencyDesc: 'Wyświetlanie cen',
+    timeZone: 'Strefa czasowa',
+    timeZoneDesc: 'Który dzień liczy się do codziennego meldunku i serii',
     priceType: 'Typ ceny',
     priceTypeDesc: 'Która cena Cardmarket jest wyświetlana',
     tcgdexSyncLanguages: 'Języki synchronizacji TCGdex',

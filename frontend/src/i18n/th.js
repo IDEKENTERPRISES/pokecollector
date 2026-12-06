@@ -646,6 +646,8 @@ const th = {
     languageDesc: 'เปลี่ยนภาษาแอป',
     currency: 'สกุลเงิน',
     currencyDesc: 'การแสดงราคา',
+    timeZone: 'เขตเวลา',
+    timeZoneDesc: 'วันที่ใช้นับการเช็กอินรายวันและสตรีค',
     priceType: 'ประเภทราคา',
     priceTypeDesc: 'ราคา Cardmarket ที่จะแสดง',
     tcgdexSyncLanguages: 'ภาษาในการซิงค์ TCGdex',

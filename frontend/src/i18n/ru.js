@@ -648,6 +648,8 @@ const ru = {
     languageDesc: 'Изменить язык приложения',
     currency: 'Валюта',
     currencyDesc: 'Отображение цен',
+    timeZone: 'Часовой пояс',
+    timeZoneDesc: 'Какой день засчитывается для ежедневной отметки и серии',
     priceType: 'Тип цены',
     priceTypeDesc: 'Какая цена Cardmarket отображается',
     tcgdexSyncLanguages: 'Языки синхронизации TCGdex',

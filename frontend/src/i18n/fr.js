@@ -646,6 +646,8 @@ const fr = {
     languageDesc: 'Changer la langue de l\'application',
     currency: 'Devise',
     currencyDesc: 'Affichage des prix',
+    timeZone: 'Fuseau horaire',
+    timeZoneDesc: 'Quel jour compte pour votre pointage quotidien et votre série',
     priceType: 'Type de prix',
     priceTypeDesc: 'Quel prix Cardmarket est affiché',
     tcgdexSyncLanguages: 'Langues de synchronisation TCGdex',

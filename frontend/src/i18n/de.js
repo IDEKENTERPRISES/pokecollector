@@ -1263,6 +1263,8 @@ const de = {
     languageDesc: 'App-Sprache ändern',
     currency: 'Währung',
     currencyDesc: 'Preisanzeige',
+    timeZone: 'Zeitzone',
+    timeZoneDesc: 'Bestimmt, welcher Tag für Check-in und Serie zählt',
     priceType: 'Preistyp',
     priceTypeDesc: 'Welcher Cardmarket-Preis wird angezeigt',
     preferOwnCardPhotos: 'Eigene Kartenfotos bevorzugen',

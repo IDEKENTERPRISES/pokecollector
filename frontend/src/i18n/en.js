@@ -1670,6 +1670,8 @@ const en = {
     languageDesc: 'Change app language',
     currency: 'Currency',
     currencyDesc: 'Price display',
+    timeZone: 'Time zone',
+    timeZoneDesc: 'Which day counts for your daily check-in and streak',
     priceType: 'Price Type',
     priceTypeDesc: 'Which Cardmarket price is displayed',
     preferOwnCardPhotos: 'Prefer my card photos',

@@ -648,6 +648,8 @@ const pt = {
     languageDesc: 'Alterar idioma da aplicação',
     currency: 'Moeda',
     currencyDesc: 'Apresentação de preços',
+    timeZone: 'Fuso horário',
+    timeZoneDesc: 'Que dia conta para o check-in diário e a sequência',
     priceType: 'Tipo de preço',
     priceTypeDesc: 'Que preço Cardmarket é apresentado',
     tcgdexSyncLanguages: 'Idiomas de sincronização TCGdex',

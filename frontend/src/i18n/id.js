@@ -649,6 +649,8 @@ const id = {
     languageDesc: 'Ubah bahasa aplikasi',
     currency: 'Mata Uang',
     currencyDesc: 'Tampilan harga',
+    timeZone: 'Zona waktu',
+    timeZoneDesc: 'Hari mana yang dihitung untuk check-in harian dan rentetan',
     priceType: 'Tipe Harga',
     priceTypeDesc: 'Harga Cardmarket mana yang ditampilkan',
     tcgdexSyncLanguages: 'Bahasa Sinkronisasi TCGdex',
