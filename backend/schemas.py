@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Annotated, Optional, List, Any, Literal, Dict
 from datetime import datetime, date
 from services.collection_variants import CollectionVariant
@@ -479,8 +479,26 @@ class DeckResponse(BaseModel):
     analysis: Optional[Dict[str, Any]] = None
 
 
+# Product request limits and the product types the app offers. A type outside the list is stored as "Other".
+PRODUCT_TYPES = ["Booster Pack", "Booster Box", "Elite Trainer Box", "Tin", "Bundle", "Collection Box", "Blister", "Other"]
+PRODUCT_NAME_MAX = 255
+PRODUCT_NOTES_MAX = 2000
+PRODUCT_BULK_MAX = 500
+
+
+def normalize_product_type(value):
+    """None stays None; a known type (any capitalisation) becomes its canonical spelling; anything else is "Other"."""
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    for known in PRODUCT_TYPES:
+        if known.lower() == text:
+            return known
+    return "Other"
+
+
 class ProductPurchaseCreate(BaseModel):
-    product_name: str
+    product_name: str = Field(max_length=PRODUCT_NAME_MAX)
     product_type: Optional[str] = None
     purchase_price: float
     current_value: Optional[float] = None
@@ -490,7 +508,12 @@ class ProductPurchaseCreate(BaseModel):
     lifecycle_status: Literal["sealed", "opened"] = "sealed"
     image_url: Optional[str] = Field(default=None, max_length=2048)
     cardmarket_url: Optional[str] = Field(default=None, max_length=2048)
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(default=None, max_length=PRODUCT_NOTES_MAX)
+
+    @field_validator("product_type", mode="before")
+    @classmethod
+    def _known_product_type(cls, value):
+        return normalize_product_type(value)
 
 
 class ProductPurchaseBatchCreate(ProductPurchaseCreate):
@@ -498,7 +521,7 @@ class ProductPurchaseBatchCreate(ProductPurchaseCreate):
 
 
 class ProductPurchaseUpdate(BaseModel):
-    product_name: Optional[str] = None
+    product_name: Optional[str] = Field(default=None, max_length=PRODUCT_NAME_MAX)
     product_type: Optional[str] = None
     purchase_price: Optional[float] = None
     current_value: Optional[float] = None
@@ -508,18 +531,23 @@ class ProductPurchaseUpdate(BaseModel):
     lifecycle_status: Optional[Literal["sealed", "opened"]] = None
     image_url: Optional[str] = Field(default=None, max_length=2048)
     cardmarket_url: Optional[str] = Field(default=None, max_length=2048)
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(default=None, max_length=PRODUCT_NOTES_MAX)
+
+    @field_validator("product_type", mode="before")
+    @classmethod
+    def _known_product_type(cls, value):
+        return normalize_product_type(value)
 
 
 class ProductLifecycleBulkUpdate(BaseModel):
-    product_ids: List[int] = Field(min_length=1)
+    product_ids: List[int] = Field(min_length=1, max_length=PRODUCT_BULK_MAX)
     lifecycle_status: Literal["sealed", "opened"]
 
 
 class ProductCardLinkCreate(BaseModel):
     collection_item_id: int
     quantity: int = Field(default=1, ge=1, le=999)
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(default=None, max_length=PRODUCT_NOTES_MAX)
 
 
 class ProductCardBulkLinkCreate(BaseModel):
@@ -530,14 +558,14 @@ class ProductCardSaleCreate(BaseModel):
     quantity: int = Field(default=1, ge=1, le=999)
     sold_price: float = Field(ge=0)
     sold_date: date
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(default=None, max_length=PRODUCT_NOTES_MAX)
 
 
 class ProductLedgerEntryCreate(BaseModel):
     entry_type: str = "flat_gain"
     amount: float = Field(ge=0)
     event_date: date
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(default=None, max_length=PRODUCT_NOTES_MAX)
 
 
 class ProductLedgerEntryResponse(BaseModel):

@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useId, useState, useMemo } from 'react'
+import { Fragment, useEffect, useId, useRef, useState, useMemo } from 'react'
+import { uuidv4 } from '../offline/uuid'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
@@ -802,9 +803,18 @@ export default function Products() {
     queryClient.invalidateQueries({ queryKey: ['dashboard'] })
   }
 
+  // One key per attempt: a retry of the same request reuses it, a changed request gets a new one.
+  const createAttempt = useRef({ signature: null, key: null })
+  const sellAttempt = useRef({ signature: null, key: null })
+  const keyFor = (attempt, payload) => {
+    const signature = JSON.stringify(payload)
+    if (attempt.current.signature !== signature) attempt.current = { signature, key: uuidv4() }
+    return attempt.current.key
+  }
   const createMutation = useMutation({
-    mutationFn: createProductBatch,
+    mutationFn: (data) => createProductBatch(data, keyFor(createAttempt, data)),
     onSuccess: (response) => {
+      createAttempt.current = { signature: null, key: null }
       toast.success(
         response.data.length === 1
           ? t('products.added')
@@ -863,8 +873,11 @@ export default function Products() {
   })
 
   const sellCardMutation = useMutation({
-    mutationFn: ({ productId, productCardId, data }) => sellProductCard(productId, productCardId, data),
+    mutationFn: ({ productId, productCardId, data }) => sellProductCard(
+      productId, productCardId, data, keyFor(sellAttempt, [productId, productCardId, data]),
+    ),
     onSuccess: () => {
+      sellAttempt.current = { signature: null, key: null }
       toast.success(t('products.cardSold'))
       invalidateProducts()
       invalidateCardState(queryClient)

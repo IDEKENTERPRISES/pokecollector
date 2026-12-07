@@ -31,6 +31,9 @@ SCOPE_COLLECTION_ADD = "collection.add"
 SCOPE_WISHLIST_ADD = "wishlist.add"
 SCOPE_SCAN_ENQUEUE = "scan.enqueue"
 SCOPE_TRADE_CREATE = "trade.create"
+SCOPE_PRODUCT_CREATE = "product.create"
+SCOPE_PRODUCT_BATCH = "product.batch"
+SCOPE_PRODUCT_SELL = "product.sell"
 
 _KEY_PATTERN = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 _DIGEST_CHUNK_BYTES = 1024 * 1024
