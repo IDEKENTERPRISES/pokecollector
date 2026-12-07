@@ -11,7 +11,8 @@ try:
 
     import main
     from database import Base, get_db
-    from models import AuditLog, Banner, User
+    from models import AuditLog, Banner, BannerDismissal, User
+    from sqlalchemy.orm import Query
     from services.auth import hash_password
     from services.login_throttle import login_throttle
 
@@ -143,6 +144,30 @@ class BannerTests(unittest.TestCase):
         self.assertEqual(len(self.active("brock")), 1)
         self.client.post(f"/api/banners/{banner_id}/dismiss", headers=self.login("misty"))  # idempotent
         self.assertEqual(self.actions().count(("banner.dismissed", str(banner_id))), 1)
+
+    def test_a_racing_dismissal_still_succeeds_and_is_audited_once(self):
+        banner_id = self.create().json()["id"]
+        db = self.Session()
+        db.add(BannerDismissal(banner_id=banner_id, user_id=self.ids["misty"], created_at=dt.datetime.utcnow()))
+        db.commit()
+        db.close()
+        original = Query.first
+
+        def first(query):
+            entity = query.column_descriptions[0]["entity"] if query.column_descriptions else None
+            if entity is BannerDismissal:
+                return None  # the other request's row is not visible to this read yet
+            return original(query)
+
+        headers = self.login("misty")
+        with patch.object(Query, "first", first):
+            response = self.client.post(f"/api/banners/{banner_id}/dismiss", headers=headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"dismissed": True})
+        check = self.Session()
+        self.assertEqual(check.query(BannerDismissal).filter_by(banner_id=banner_id).count(), 1)
+        check.close()
+        self.assertEqual(self.actions().count(("banner.dismissed", str(banner_id))), 0)
 
     def test_dismiss_refused_when_not_dismissible(self):
         banner_id = self.create(dismissible=False).json()["id"]
