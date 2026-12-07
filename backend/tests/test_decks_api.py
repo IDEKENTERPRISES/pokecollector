@@ -323,6 +323,12 @@ class DeckApiTests(unittest.TestCase):
         update_deck_entry(copied.id, copied.entries[0].id, DeckEntryUpdate(required_quantity=3), current_user=self.user, db=self.db)
         self.assertEqual(get_deck(deck.id, current_user=self.user, db=self.db).entries[0].required_quantity, 4)
 
+    def test_duplicating_a_deck_with_a_maximum_length_name_keeps_the_copy_within_the_limit(self):
+        deck = create_deck(DeckCreate(name="N" * 255), current_user=self.user, db=self.db)
+        copied = duplicate_deck(deck.id, current_user=self.user, db=self.db)
+        self.assertLessEqual(len(copied.name), 255)
+        self.assertTrue(copied.name.endswith(" (Copy)"))
+
     def test_other_user_cannot_duplicate_deck(self):
         deck = self._create()
         with self.assertRaises(HTTPException) as access:

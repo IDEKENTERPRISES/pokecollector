@@ -560,19 +560,54 @@ class BinderPublicToggleTests(unittest.TestCase):
         resp = update_binder(binder.id, BinderUpdate(is_public=True), db=db, current_user=user)
         self.assertTrue(resp.is_public)
 
-    def test_public_toggle_is_rejected_while_feature_disabled(self):
+    def test_publishing_is_rejected_but_making_private_is_allowed_while_feature_disabled(self):
         db = self._db(enabled=False)
         user = User(username="ash", hashed_password="x", role="trainer", is_active=True)
         db.add(user)
         db.commit()
-        binder = Binder(name="B", user_id=user.id, binder_type="collection", is_public=True)
+        binder = Binder(name="B", user_id=user.id, binder_type="collection", is_public=False)
         db.add(binder)
         db.commit()
         with self.assertRaises(HTTPException) as ctx:
-            update_binder(binder.id, BinderUpdate(is_public=False), db=db, current_user=user)
+            update_binder(binder.id, BinderUpdate(is_public=True), db=db, current_user=user)
         self.assertEqual(ctx.exception.status_code, 403)
         db.refresh(binder)
-        self.assertTrue(binder.is_public)
+        self.assertFalse(binder.is_public)
+        binder.is_public = True
+        db.commit()
+        resp = update_binder(binder.id, BinderUpdate(is_public=False), db=db, current_user=user)
+        self.assertFalse(resp.is_public)
+        db.refresh(binder)
+        self.assertFalse(binder.is_public)
+
+    def test_binder_and_deck_inputs_are_bounded(self):
+        from pydantic import ValidationError
+        from schemas import BinderCreate, BinderSlotsReplace, DeckCreate, DeckUpdate
+
+        for bad in (
+            {"description": "x" * 2001},
+            {"color": "url(https://example.test/x)"},
+            {"color": "red"},
+            {"icon_pokemon_id": 100001},
+            {"icon_pokemon_id": -1},
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValidationError):
+                    BinderCreate(name="B", **bad)
+                with self.assertRaises(ValidationError):
+                    BinderUpdate(**bad)
+        for bad in ({"description": "x" * 2001},):
+            with self.assertRaises(ValidationError):
+                DeckCreate(name="D", **bad)
+            with self.assertRaises(ValidationError):
+                DeckUpdate(**bad)
+        with self.assertRaises(ValidationError):
+            BinderSlotsReplace(version="v", slots=[{"slot_index": i, "binder_card_id": 1, "copy_index": 0} for i in range(10001)])
+        # What the app sends is still accepted.
+        BinderCreate(name="B", description="x" * 2000, color="#EF1515", icon_pokemon_id=151)
+        BinderUpdate(color="#3b82f6", icon_pokemon_id=10025, description=None)
+        BinderUpdate(color="#fff")
+        DeckCreate(name="D", description="x" * 2000)
 
     def test_public_toggle_requires_a_boolean(self):
         db = self._db()
