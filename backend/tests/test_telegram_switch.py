@@ -38,6 +38,15 @@ class TelegramSwitchTests(unittest.TestCase):
             self.assertTrue(telegram.send_message("hello"))
         client.return_value.__enter__.return_value.post.assert_called_once()
 
+    def test_alert_and_new_set_messages_escape_names(self):
+        sent = []
+        with patch.object(telegram, "send_message", side_effect=lambda text, **kw: sent.append(text) or True):
+            telegram.send_price_alert("Pikachu <ex> & Co", 2.0, 1.5, "below")
+            telegram.send_new_sets_notification([{"name": "A <b> & B", "series": "S&V"}])
+        self.assertIn("Pikachu &lt;ex&gt; &amp; Co", sent[0])
+        self.assertNotIn("<ex>", sent[0])
+        self.assertIn("A &lt;b&gt; &amp; B (S&amp;V)", sent[1])
+
 
 if __name__ == "__main__":
     unittest.main()

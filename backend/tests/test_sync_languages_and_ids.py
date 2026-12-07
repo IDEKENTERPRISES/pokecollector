@@ -234,6 +234,13 @@ class DeselectedLanguageTests(unittest.TestCase):
         sync_service._retry_card_metadata(self.db, "sv9-1_ja", [])
         self.assertEqual(calls, [])
 
+    def test_price_fetch_keeps_set_id_when_the_set_row_is_missing(self):
+        parsed = {"id": "sv1-1_en", "tcg_card_id": "sv1-1", "name": "EN card", "set_id": "nosuchset",
+                  "number": "1", "lang": "en"}
+        with patch.object(pokemon_api, "get_card", return_value={"id": "sv1-1"}),                 patch.object(pokemon_api, "parse_card_for_db", return_value=dict(parsed)),                 patch.object(sync_service, "apply_cross_language_fallbacks", side_effect=lambda db, p: p):
+            card = sync_service._fetch_and_store_price_card(self.db, "sv1-1_en", "Test")
+        self.assertEqual(card.set_id, "nosuchset")
+
     def test_metadata_enrichment_skips_deselected_language_cards(self):
         calls, patches = self._tcgdex()
         for p in patches:
