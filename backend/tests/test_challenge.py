@@ -168,6 +168,28 @@ class ProgressTests(ChallengeBase):
         self.db.commit()
         self.assertEqual(self.progress(self.user).reached_at, D(2026, 10, 20, 12))
 
+    def test_a_racing_insert_of_the_progress_row_is_absorbed(self):
+        from sqlalchemy.orm import Query
+
+        self.binder_card(self.user, D(2026, 10, 20, 9))
+        self.db.add(ChallengeProgress(week=W43, user_id=self.user.id, progress=0))
+        self.db.commit()
+        original = Query.first
+        misses = []
+
+        def first(query):
+            entity = query.column_descriptions[0]["entity"] if query.column_descriptions else None
+            if entity is ChallengeProgress and not misses:
+                misses.append(1)
+                return None  # the read happens before the other request's insert is visible
+            return original(query)
+
+        with patch.object(Query, "first", first):
+            self.assertTrue(challenge.update_progress(self.db, self.user.id, D(2026, 10, 20, 10)))
+        self.db.commit()
+        self.assertEqual(self.db.query(ChallengeProgress).filter_by(week=W43, user_id=self.user.id).count(), 1)
+        self.assertEqual(self.progress(self.user).progress, 1)
+
     def test_nothing_is_stored_until_there_is_something_to_count(self):
         challenge.update_progress(self.db, self.user.id, D(2026, 10, 20, 10))
         self.db.commit()

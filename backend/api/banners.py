@@ -13,6 +13,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from api.auth import get_current_user
@@ -290,7 +291,13 @@ def dismiss_banner(
         BannerDismissal.banner_id == row.id, BannerDismissal.user_id == current_user.id
     ).first()
     if exists is None:
-        db.add(BannerDismissal(banner_id=row.id, user_id=current_user.id, created_at=datetime.utcnow()))
+        try:
+            with db.begin_nested():
+                db.add(BannerDismissal(banner_id=row.id, user_id=current_user.id, created_at=datetime.utcnow()))
+        except IntegrityError:
+            # A second tap or device got there first: already dismissed, nothing more to record.
+            db.rollback()
+            return {"dismissed": True}
         record_audit(
             db, "banner.dismissed", request=request, actor=current_user,
             target_type="banner", target_id=row.id, details=_audit_details(row), commit=False,

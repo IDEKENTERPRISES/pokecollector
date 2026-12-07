@@ -282,8 +282,15 @@ def _apply_count(db: Session, user_id: int, week: Week, challenge_id: str, now: 
     if row is None:
         if progress <= 0:
             return None
-        row = ChallengeProgress(week=week.key, user_id=user_id, progress=0)
-        db.add(row)
+        try:
+            with db.begin_nested():
+                row = ChallengeProgress(week=week.key, user_id=user_id, progress=0)
+                db.add(row)
+        except IntegrityError:
+            # Another request (a second device, the evaluator) created it first: use that row.
+            row = db.query(ChallengeProgress).filter_by(week=week.key, user_id=user_id).first()
+            if row is None:
+                return None
     stamp = min(now, week.end)
     if row.progress != progress or row.reached_at is None and progress > 0:
         row.progress = progress
