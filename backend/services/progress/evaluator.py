@@ -188,6 +188,7 @@ def _evaluate_big_pulls(
         rows = db.query(CollectionItem, Card).join(Card, CollectionItem.card_id == Card.id).filter(
             CollectionItem.user_id == user_id,
             CollectionItem.id > last_seen,
+            Card.is_custom == False,  # noqa: E712  (custom cards are private, so never a feed event)
         ).order_by(CollectionItem.id.asc()).all()
         for item, card in rows:
             if item.added_at is not None and item.added_at < cutoff:

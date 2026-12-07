@@ -174,6 +174,17 @@ class EvaluatorTests(ProgressTestBase):
         self.assertNotIn(str(old.id), [e.subject_key for e in events])
         self.assertEqual(self.db.get(ProgressState, self.user.id).last_seen_collection_id, old.id)
 
+    def test_a_custom_card_never_creates_a_big_pull(self):
+        self.own("tst-001")
+        evaluate_user(self.db, self.user.id)
+        self.db.add(_card("mine-001", price=500.0, custom_owner_id=self.user.id))
+        self.db.commit()
+        self.db.query(Card).filter(Card.id == "mine-001_en").update({"is_custom": True})
+        self.db.commit()
+        self.own("mine-001")
+        evaluate_user(self.db, self.user.id)
+        self.assertEqual(self.events("big_pull"), [])
+
     def test_first_evaluation_does_not_emit_big_pulls(self):
         self.own("big-001")
         evaluate_user(self.db, self.user.id)

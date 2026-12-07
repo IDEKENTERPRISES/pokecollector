@@ -9,6 +9,7 @@ try:
     from api.auth import get_current_user
     from api.backup import BACKUP_GROUPS
     from models import (
+        Card,
         EventComment,
         EventReaction,
         Setting,
@@ -280,6 +281,21 @@ class ValueMaskingTests(FeedBase):
         self.assertEqual(self.ids(), [plain.id])
         self.share(self.other, "feed_share_values", "true")
         self.assertEqual(self.ids(), [plain.id, money.id])
+
+    def test_a_stored_big_pull_of_a_custom_card_is_not_shown_or_reactable(self):
+        self.db.add(Card(
+            id="mine_en", tcg_card_id="mine", name="Mine", set_id="custom", number="1", lang="en",
+            is_custom=True, custom_owner_id=self.other.id, price_trend=900,
+        ))
+        self.db.commit()
+        hidden = self.event(
+            self.other, "big_pull", {"card_id": "mine_en", "name": "Mine", "variant": "Normal"}, subject="5", minutes=2
+        )
+        shown = self.pull(self.other, minutes=1)
+        self.assertEqual(self.ids(), [shown.id])
+        self.assertEqual(self.ids(limit=1), [shown.id])
+        self.assertIsNone(feed_service.visible_event(self.db, self.user.id, hidden.id))
+        self.assertIsNotNone(feed_service.visible_event(self.db, self.user.id, shown.id))
 
     def test_a_big_pull_of_a_deleted_card_still_shows_its_name(self):
         self.event(self.other, "big_pull", {"card_id": "gone_en", "name": "Gone", "variant": "Normal"}, subject="9")

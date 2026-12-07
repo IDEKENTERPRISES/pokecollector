@@ -6,7 +6,7 @@ are applied when the feed is read, so turning a kind off hides that trainer's pa
 """
 import datetime
 
-from sqlalchemy import and_, false, func, or_
+from sqlalchemy import and_, exists, false, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -159,6 +159,13 @@ def shareable_events(db: Session, viewer_id: int, include_own: bool = False):
         UserEvent.kind != EVENT_ACHIEVEMENT_UNLOCKED,
         and_(UserAchievement.id.isnot(None), UserAchievement.backfilled == False),  # noqa: E712
     ))
+    # Custom cards are private: big pulls of one (also stored ones) never reach a feed, a reaction or a comment.
+    custom_pull = exists().where(and_(
+        UserEvent.kind == EVENT_BIG_PULL,
+        Card.id == UserEvent.payload["card_id"].as_string(),
+        Card.is_custom == True,  # noqa: E712
+    ))
+    query = query.filter(~custom_pull)
     value_badges = _value_badge_ids()
     if value_badges:
         values_off = sharing["values_off"]
