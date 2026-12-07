@@ -355,8 +355,10 @@ export const reschedulePriceSync = (intervalMinutes) => api.post('/sync/reschedu
 // Products
 export const getProducts = (params = {}) => api.get('/products/', { params })
 export const getProductTypes = () => api.get('/products/types')
-export const createProduct = (data) => api.post('/products/', data)
-export const createProductBatch = (data) => api.post('/products/batch', data)
+// Product create and sale accept an `idempotencyKey`, so a retried request is applied once.
+const idempotencyConfig = (idempotencyKey) => (idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : undefined)
+export const createProduct = (data, idempotencyKey = null) => api.post('/products/', data, idempotencyConfig(idempotencyKey))
+export const createProductBatch = (data, idempotencyKey = null) => api.post('/products/batch', data, idempotencyConfig(idempotencyKey))
 export const updateProduct = (id, data) => api.put(`/products/${id}`, data)
 export const bulkUpdateProductLifecycle = (data) => api.put('/products/lifecycle/bulk', data)
 export const deleteProduct = (id) => api.delete(`/products/${id}`)
@@ -364,7 +366,7 @@ export const getProductsSummary = (params = {}) => api.get('/products/summary', 
 export const linkProductCard = (productId, data) => api.post(`/products/${productId}/cards`, data).then(r => r.data)
 export const linkProductCards = (productId, data) => api.post(`/products/${productId}/cards/bulk`, data).then(r => r.data)
 export const unlinkProductCard = (productId, productCardId) => api.delete(`/products/${productId}/cards/${productCardId}`).then(r => r.data)
-export const sellProductCard = (productId, productCardId, data) => api.post(`/products/${productId}/cards/${productCardId}/sell`, data).then(r => r.data)
+export const sellProductCard = (productId, productCardId, data, idempotencyKey = null) => api.post(`/products/${productId}/cards/${productCardId}/sell`, data, idempotencyConfig(idempotencyKey)).then(r => r.data)
 export const addProductLedgerEntry = (productId, data) => api.post(`/products/${productId}/ledger`, data).then(r => r.data)
 
 export const getTrades = () => api.get('/trades/').then(r => r.data)

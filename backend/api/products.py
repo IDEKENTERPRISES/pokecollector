@@ -4,7 +4,8 @@ import uuid
 from typing import List, Optional
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
@@ -23,9 +24,18 @@ from schemas import (
     ProductPurchaseCreate,
     ProductPurchaseResponse,
     ProductPurchaseUpdate,
+    PRODUCT_TYPES,
 )
 from services.card_values import normalize_price_field
 from services.binder_allocations import collection_item_allocated_quantity
+from services.idempotency import (
+    SCOPE_PRODUCT_BATCH,
+    SCOPE_PRODUCT_CREATE,
+    SCOPE_PRODUCT_SELL,
+    begin_idempotent,
+    fingerprint_json,
+    replay_response,
+)
 from services.image_url_security import validate_public_https_image_url
 from services.money import MAX_MONEY, is_valid_money
 from services.product_ledger import (
@@ -43,7 +53,6 @@ from services.product_images import cleanup_product_image_cache_if_unreferenced,
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-PRODUCT_TYPES = ["Booster Pack", "Booster Box", "Elite Trainer Box", "Tin", "Bundle", "Collection Box", "Blister", "Other"]
 PRODUCT_LINK_MAX_QUANTITY = 999
 
 
@@ -101,6 +110,10 @@ def _validate_money(value, field_name: str, *, required: bool = False) -> None:
 
 def _validate_product_payload(product: ProductPurchaseCreate | ProductPurchaseBatchCreate | ProductPurchaseUpdate) -> None:
     data = product.model_dump(exclude_unset=True)
+    if isinstance(product, ProductPurchaseUpdate):
+        for field in ("product_name", "purchase_date", "product_type"):
+            if field in data and data[field] is None:
+                raise HTTPException(status_code=422, detail=f"{field} cannot be null")
     if "purchase_price" in data:
         _validate_money(data.get("purchase_price"), "purchase_price", required=True)
     if "current_value" in data:
@@ -114,6 +127,17 @@ def _validate_product_payload(product: ProductPurchaseCreate | ProductPurchaseBa
 def _validate_whole_product_sale(product) -> None:
     if getattr(product, "sold_date", None) is not None and not product_has_completed_sale(product):
         raise HTTPException(status_code=422, detail="sold_price is required when sold_date is set")
+
+
+def _finish_idempotent(idem, db: Session, response):
+    """Commit; with an Idempotency-Key, store the response in the same transaction and return it as JSON."""
+    if not idem.active:
+        db.commit()
+        return response
+    body = jsonable_encoder(response)
+    idem.record(db, 200, body)
+    db.commit()
+    return body
 
 
 def _new_product_purchase(
@@ -485,8 +509,16 @@ def create_product(
     product: ProductPurchaseCreate,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
-    """Log a new product purchase."""
+    """Log a new product purchase. An `Idempotency-Key` header makes a retry return the first result."""
+    idem = begin_idempotent(
+        db, current_user, request.headers if request is not None else None,
+        scope=SCOPE_PRODUCT_CREATE,
+        fingerprint=fingerprint_json(SCOPE_PRODUCT_CREATE, product.model_dump(mode="json")),
+    )
+    if idem.replay is not None:
+        return replay_response(idem.replay)
     _validate_product_payload(product)
     _validate_whole_product_sale(product)
     has_sale = product_has_completed_sale(product)
@@ -502,9 +534,10 @@ def create_product(
         cardmarket_url=cardmarket_url,
     )
     db.add(db_product)
-    db.commit()
+    db.flush()
     db.refresh(db_product)
-    return _refresh_product_response(db, current_user, db_product, "price_trend")
+    return _finish_idempotent(
+        idem, db, _refresh_product_response(db, current_user, db_product, "price_trend"))
 
 
 @router.post("/batch", response_model=List[ProductPurchaseResponse])
@@ -512,8 +545,17 @@ def create_product_batch(
     product: ProductPurchaseBatchCreate,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    request: Request = None,
 ):
-    """Create independent, identically priced product purchases in one transaction."""
+    """Create independent, identically priced product purchases in one transaction.
+    An `Idempotency-Key` header makes a retry return the first result."""
+    idem = begin_idempotent(
+        db, current_user, request.headers if request is not None else None,
+        scope=SCOPE_PRODUCT_BATCH,
+        fingerprint=fingerprint_json(SCOPE_PRODUCT_BATCH, product.model_dump(mode="json")),
+    )
+    if idem.replay is not None:
+        return replay_response(idem.replay)
     _validate_product_payload(product)
     _validate_whole_product_sale(product)
     has_sale = product_has_completed_sale(product)
@@ -536,10 +578,11 @@ def create_product_batch(
         for _ in range(product.quantity)
     ]
     db.add_all(products)
-    db.commit()
+    db.flush()
     for db_product in products:
         db.refresh(db_product)
-    return [_product_response(db_product, [], [], "price_trend") for db_product in products]
+    return _finish_idempotent(
+        idem, db, [_product_response(db_product, [], [], "price_trend") for db_product in products])
 
 
 @router.put("/lifecycle/bulk")
@@ -846,8 +889,20 @@ def sell_product_card(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     price_field: str = Query(default="price_trend", description="Cardmarket price field for linked-card valuation"),
+    request: Request = None,
 ):
-    """Mark linked card copies as sold, remove them from active collection, and keep ledger history."""
+    """Mark linked card copies as sold, remove them from active collection, and keep ledger history.
+    An `Idempotency-Key` header makes a retry return the first result instead of selling again."""
+    idem = begin_idempotent(
+        db, current_user, request.headers if request is not None else None,
+        scope=SCOPE_PRODUCT_SELL,
+        fingerprint=fingerprint_json(SCOPE_PRODUCT_SELL, {
+            "product_id": product_id, "product_card_id": product_card_id,
+            "sale": sale.model_dump(mode="json"), "price_field": price_field,
+        }),
+    )
+    if idem.replay is not None:
+        return replay_response(idem.replay)
     product = _get_product_or_404(db, current_user, product_id, lock=True)
     product.lifecycle_status = "opened"
     # Resolve the linked item first, then lock CollectionItem before ProductCard.
@@ -933,9 +988,10 @@ def sell_product_card(
     ledger_entry.printing_detail_tags = list(product_card.printing_detail_tags)
     db.add(ledger_entry)
 
-    db.commit()
+    db.flush()
     db.refresh(product)
-    return _refresh_product_response(db, current_user, product, normalize_price_field(price_field))
+    return _finish_idempotent(
+        idem, db, _refresh_product_response(db, current_user, product, normalize_price_field(price_field)))
 
 
 @router.post("/{product_id}/ledger", response_model=ProductPurchaseResponse)
