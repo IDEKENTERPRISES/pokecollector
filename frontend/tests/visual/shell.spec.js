@@ -82,6 +82,15 @@ const sample = pattern => SAMPLE[pattern] ?? pattern
 test.describe('shell on a phone', () => {
   test.skip(({ viewport }) => viewport.width >= 1024, 'the phone shell is not shown at desktop width')
 
+  // These tests check routes, titles and back targets, not animation, so the slide transitions are
+  // off (reduced motion). WebKit intermittently crashes its renderer ("Target crashed", "WebKit
+  // encountered an internal error") while it captures a page for a view transition, which killed
+  // whichever navigation test happened to be running. The slide test below turns the transitions
+  // back on, with a stubbed `startViewTransition`.
+  test.beforeEach(async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+  })
+
   // One test per route: a fresh page each time (one long test made WebKit in CI run out of steam).
   for (const route of ROUTES) {
     const url = sample(route.path)
@@ -366,6 +375,7 @@ test.describe('shell on a phone', () => {
   })
 
   test('slide transitions: a push and the Back button animate, tab switches do not, reduced motion turns them off', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
     await page.addInitScript(() => {
       window.__vt = []
       document.startViewTransition = callback => {

@@ -205,8 +205,13 @@ test('Reduce Motion: static sheen, no tilt, flip without animation', async ({ pa
 test('nothing animates while the card is at rest', async ({ page }) => {
   await installFixtures(page)
   const { stage } = await openSheet(page)
-  const animations = await stage.evaluate(el => el.getAnimations({ subtree: true }).length)
-  expect(animations).toBe(0)
+  // The card shows a looping shimmer skeleton until its artwork has loaded, so "at rest" starts
+  // once the image is in. Wait for that real condition, then require the animation list to settle
+  // at empty, instead of sampling it on the first frame the stage is visible.
+  await expect(stage.locator('.unified-card-skeleton')).toHaveCount(0)
+  await expect.poll(
+    () => stage.evaluate(el => el.getAnimations({ subtree: true }).map(a => a.animationName || a.transitionProperty || 'unknown')),
+  ).toEqual([])
 })
 
 // Frame rate while dragging. Opt in with HOLO_PERF=1; WebKit has no CPU-throttle API, so the
