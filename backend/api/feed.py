@@ -2,7 +2,7 @@
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from api.auth import get_current_user
@@ -31,12 +31,17 @@ def _reaction_state(db: Session, event_id: int, viewer_id: int) -> dict:
 
 @router.get("")
 def get_feed(
-    before: int | None = Query(default=None, ge=1, description="Event id to continue after (next_before of the last page)"),
+    before: str | None = Query(default=None, max_length=64, description="Cursor to continue after (next_before of the last page)"),
     limit: int = Query(default=feed_service.DEFAULT_PAGE_SIZE, ge=1, le=feed_service.MAX_PAGE_SIZE),
     price_field: str = Query(default="price_trend", description="Price field for shared amounts"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    if before is not None:
+        try:
+            feed_service.parse_cursor(before)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Invalid cursor")
     return feed_service.feed_page(db, current_user.id, before=before, limit=limit, price_field=price_field)
 
 
@@ -94,7 +99,7 @@ def remove_reaction(
 
 
 class CommentBody(BaseModel):
-    text: str
+    text: str = Field(max_length=feed_service.COMMENT_MAX_LENGTH)
 
 
 def _commentable_event(db: Session, viewer_id: int, event_id: int):
@@ -124,6 +129,8 @@ def post_comment(
     event = _commentable_event(db, current_user.id, event_id)
     try:
         comment = feed_service.add_comment(db, event, current_user.id, body.text)
+    except feed_service.CommentLimitError as error:
+        raise HTTPException(status_code=429, detail=str(error), headers={"Retry-After": "60"})
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error))
     _push_safely(db, notifications.notify_feed_comment, event, current_user, comment)
