@@ -615,11 +615,17 @@ class ProductPurchaseResponse(BaseModel):
         from_attributes = True
 
 
+# Per-request caps for the trade routes: far above normal use, low enough to bound the work one request can ask for.
+TRADE_SIDE_MAX = 100
+TRADE_NOTES_MAX = 2000
+TRADE_PARTNER_MAX = 255
+
+
 class TradeOutgoingItemCreate(BaseModel):
     collection_item_id: int
     quantity: int = Field(default=1, ge=1, le=999)
     value_per_card: Optional[float] = Field(default=None, ge=0)
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(default=None, max_length=TRADE_NOTES_MAX)
 
 
 class TradeIncomingItemCreate(BaseModel):
@@ -631,7 +637,7 @@ class TradeIncomingItemCreate(BaseModel):
     lang: str = "en"
     value_per_card: Optional[float] = Field(default=None, ge=0)
     purchase_price: Optional[float] = Field(default=None, ge=0)
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(default=None, max_length=TRADE_NOTES_MAX)
 
 
 class TradeOutgoingItemUpdate(BaseModel):
@@ -639,7 +645,7 @@ class TradeOutgoingItemUpdate(BaseModel):
     collection_item_id: Optional[int] = None
     quantity: int = Field(default=1, ge=1, le=999)
     condition: Optional[str] = None
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(default=None, max_length=TRADE_NOTES_MAX)
 
 
 class TradeIncomingItemUpdate(BaseModel):
@@ -650,27 +656,27 @@ class TradeIncomingItemUpdate(BaseModel):
     variant: CollectionVariant = CollectionVariant.NORMAL
     printing_details: Optional[List[str]] = Field(default=None, max_length=10)
     lang: str = "en"
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(default=None, max_length=TRADE_NOTES_MAX)
 
 
 class TradeUpdate(BaseModel):
-    partner_name: Optional[str] = None
+    partner_name: Optional[str] = Field(default=None, max_length=TRADE_PARTNER_MAX)
     trade_date: date
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(default=None, max_length=TRADE_NOTES_MAX)
     outgoing_cash: Optional[float] = Field(default=0, ge=0)
     incoming_cash: Optional[float] = Field(default=0, ge=0)
-    outgoing: List[TradeOutgoingItemUpdate] = Field(default_factory=list)
-    incoming: List[TradeIncomingItemUpdate] = Field(default_factory=list)
+    outgoing: List[TradeOutgoingItemUpdate] = Field(default_factory=list, max_length=TRADE_SIDE_MAX)
+    incoming: List[TradeIncomingItemUpdate] = Field(default_factory=list, max_length=TRADE_SIDE_MAX)
 
 
 class TradeCreate(BaseModel):
-    partner_name: Optional[str] = None
+    partner_name: Optional[str] = Field(default=None, max_length=TRADE_PARTNER_MAX)
     trade_date: date
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(default=None, max_length=TRADE_NOTES_MAX)
     outgoing_cash: Optional[float] = Field(default=0, ge=0)
     incoming_cash: Optional[float] = Field(default=0, ge=0)
-    outgoing: List[TradeOutgoingItemCreate] = Field(default_factory=list)
-    incoming: List[TradeIncomingItemCreate] = Field(default_factory=list)
+    outgoing: List[TradeOutgoingItemCreate] = Field(default_factory=list, max_length=TRADE_SIDE_MAX)
+    incoming: List[TradeIncomingItemCreate] = Field(default_factory=list, max_length=TRADE_SIDE_MAX)
 
 
 class TradeItemResponse(BaseModel):
@@ -724,8 +730,8 @@ class TradeValuationItem(BaseModel):
 
 
 class TradeValuationRequest(BaseModel):
-    outgoing: List[TradeValuationItem] = Field(default_factory=list)
-    incoming: List[TradeValuationItem] = Field(default_factory=list)
+    outgoing: List[TradeValuationItem] = Field(default_factory=list, max_length=TRADE_SIDE_MAX)
+    incoming: List[TradeValuationItem] = Field(default_factory=list, max_length=TRADE_SIDE_MAX)
 
 
 class SyncLogResponse(BaseModel):
