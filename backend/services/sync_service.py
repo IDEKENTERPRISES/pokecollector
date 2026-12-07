@@ -1,4 +1,5 @@
 import functools
+import html
 import logging
 import datetime
 import math
@@ -341,19 +342,6 @@ def _fetch_and_store_price_card(db: Session, card_id: str, label: str):
     parsed = pokemon_api.keep_row_identity(parsed, card_id, tcg_id)
     parsed = apply_cross_language_fallbacks(db, parsed)
     parsed = _mark_price_sync_attempt(parsed, attempted_at)
-    # Ensure set exists (check by tcg_set_id since set IDs are now composite)
-    if parsed.get("set_id"):
-        set_exists = db.query(Set).filter(
-            (Set.tcg_set_id == parsed["set_id"]) | (Set.id == parsed["set_id"])
-        ).first()
-        if not set_exists:
-            logger.debug(
-                "%s card set missing locally, clearing set_id: card_id=%s parsed_set_id=%s",
-                label,
-                card_id,
-                parsed["set_id"],
-            )
-            parsed["set_id"] = None
     card = upsert_card(db, parsed)
     logger.debug(
         "%s card saved: requested_card_id=%s saved_card_id=%s saved_prices=%s saved_price_source_lang=%s",
@@ -721,7 +709,8 @@ def check_wishlist_alerts(db: Session, updated_card_ids: list):
         card = item.card
         price_field = _user_price_field(db, item.user_id)
         current_price = effective_market_price(card, price_field=price_field)
-        if not card or current_price is None:
+        # No price (None or 0) means nothing to compare: never alert on it.
+        if not card or not current_price:
             continue
 
         # Don't spam - max once per 23 hours
@@ -840,7 +829,7 @@ def check_custom_card_matches(db: Session):
 
                 set_name = card.set_id
                 telegram.send_message(
-                    f"🔄 Karte '<b>{card.name}</b>' ({set_name} #{card.number}) ist jetzt in der API verfügbar! "
+                    f"🔄 Karte '<b>{html.escape(str(card.name or ''))}</b>' ({html.escape(str(set_name or ''))} #{html.escape(str(card.number or ''))}) ist jetzt in der API verfügbar! "
                     f"Öffne die App um die Daten zu migrieren.",
                     db=db,
                     user_id=card.custom_owner_id,

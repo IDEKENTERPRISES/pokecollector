@@ -366,6 +366,27 @@ class PushAlertHookTests(PushDatabaseTestCase):
             sync_service.check_wishlist_alerts(self.db, [self.card.id])
         push_alert.assert_not_called()
 
+    def _below_item(self):
+        self.item.price_alert_above = None
+        self.item.price_alert_below = 5.0
+        self.db.commit()
+
+    def test_below_alert_does_not_fire_for_an_unpriced_card(self):
+        self._below_item()
+        for price in (None, 0, 0.0):
+            with self.subTest(price=price),                     patch.object(sync_service, "effective_market_price", return_value=price),                     patch.object(sync_service.telegram, "send_price_alert") as telegram_alert:
+                sync_service.check_wishlist_alerts(self.db, [self.card.id])
+            telegram_alert.assert_not_called()
+            self.assertEqual(self.db.query(NotificationQueue).count(), 0)
+            self.assertIsNone(self.db.get(WishlistItem, self.item.id).notified_at)
+
+    def test_below_alert_still_fires_for_a_priced_card(self):
+        self._below_item()
+        with patch.object(sync_service, "effective_market_price", return_value=3.0),                 patch.object(sync_service.telegram, "send_price_alert") as telegram_alert:
+            sync_service.check_wishlist_alerts(self.db, [self.card.id])
+        telegram_alert.assert_called_once()
+        self.assertEqual(self.db.query(NotificationQueue).count(), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,3 +1,4 @@
+import html
 import httpx
 import os
 import logging
@@ -131,7 +132,7 @@ def send_price_alert(card_name: str, current_price: float, threshold: float, ale
 
     text = (
         f"{emoji} <b>Pokemon TCG Price Alert</b>\n\n"
-        f"🃏 <b>{card_name}</b>\n"
+        f"🃏 <b>{html.escape(str(card_name or ''))}</b>\n"
         f"Current price: <b>{_format_user_eur(current_price, db=db, user_id=user_id)}</b>\n"
         f"Alert threshold ({direction}): <b>{_format_user_eur(threshold, db=db, user_id=user_id)}</b>\n\n"
         f"Check your collection! 🎯"
@@ -144,7 +145,7 @@ def send_new_sets_notification(new_sets: list, db=None, user_id=None):
     if not new_sets:
         return False
 
-    sets_list = "\n".join([f"• {s['name']} ({s['series']})" for s in new_sets[:10]])
+    sets_list = "\n".join([f"• {html.escape(str(s.get('name') or ''))} ({html.escape(str(s.get('series') or ''))})" for s in new_sets[:10]])
     text = (
         f"🆕 <b>New Pokemon Sets Detected!</b>\n\n"
         f"{sets_list}\n\n"
