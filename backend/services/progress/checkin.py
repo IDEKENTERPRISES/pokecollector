@@ -3,6 +3,7 @@ import datetime
 import logging
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from models import UserDailyActivity, UserSetting
@@ -42,8 +43,18 @@ def record_checkin(
             suggested = validate_time_zone(time_zone).key
         except CheckinError:
             suggested = DEFAULT_TIME_ZONE
-        db.add(UserSetting(user_id=user_id, key=TIME_ZONE_KEY, value=suggested))
         zone = ZoneInfo(suggested)
+        try:
+            with db.begin_nested():
+                db.add(UserSetting(user_id=user_id, key=TIME_ZONE_KEY, value=suggested))
+        except IntegrityError:
+            # A simultaneous first check-in stored a zone first; that one wins.
+            winner = db.query(UserSetting).filter(
+                UserSetting.user_id == user_id, UserSetting.key == TIME_ZONE_KEY).first()
+            try:
+                zone = validate_time_zone(winner.value if winner else suggested)
+            except CheckinError:
+                zone = ZoneInfo(DEFAULT_TIME_ZONE)
     else:
         try:
             zone = validate_time_zone(setting.value)
@@ -51,15 +62,23 @@ def record_checkin(
             zone = ZoneInfo(DEFAULT_TIME_ZONE)
     today_local = now.replace(tzinfo=datetime.timezone.utc).astimezone(zone).date()
 
-    row = db.query(UserDailyActivity).filter(
-        UserDailyActivity.user_id == user_id, UserDailyActivity.local_date == today_local
-    ).first()
+    def find_row():
+        return db.query(UserDailyActivity).filter(
+            UserDailyActivity.user_id == user_id, UserDailyActivity.local_date == today_local
+        ).first()
+
+    row = find_row()
     if row is None:
-        db.add(UserDailyActivity(
-            user_id=user_id, local_date=today_local, first_seen_at=now, last_seen_at=now,
-            opens=1, offline=False, data={},
-        ))
-    else:
+        try:
+            with db.begin_nested():
+                db.add(UserDailyActivity(
+                    user_id=user_id, local_date=today_local, first_seen_at=now, last_seen_at=now,
+                    opens=1, offline=False, data={},
+                ))
+        except IntegrityError:
+            # A simultaneous check-in created today's row first: count this open on it.
+            row = find_row()
+    if row is not None:
         row.opens = (row.opens or 0) + 1
         row.last_seen_at = now
     db.flush()

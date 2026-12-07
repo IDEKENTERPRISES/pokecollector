@@ -331,6 +331,43 @@ class CheckinTests(ProgressTestBase):
     def zone_value(self):
         return self.db.query(UserSetting).filter_by(user_id=self.user.id, key="time_zone").one().value
 
+    def hide_first_lookup(self, model):
+        """Make the first query for `model` come back empty, as if a simultaneous check-in had not committed yet."""
+        real_query = self.db.query
+        state = {"hidden": False}
+
+        class _Empty:
+            def filter(self, *args, **kwargs):
+                return self
+
+            def first(self):
+                return None
+
+        def query(*entities, **kwargs):
+            if entities and entities[0] is model and not state["hidden"]:
+                state["hidden"] = True
+                return _Empty()
+            return real_query(*entities, **kwargs)
+
+        return patch.object(self.db, "query", side_effect=query)
+
+    def test_simultaneous_checkins_for_one_day_do_not_fail(self):
+        self.checkin()
+        with self.hide_first_lookup(UserDailyActivity):
+            result = self.checkin()
+        self.assertEqual(result, {"local_date": "2026-10-28", "days_recorded": 1})
+        row = self.db.query(UserDailyActivity).filter_by(user_id=self.user.id).one()
+        self.assertEqual(row.opens, 2)
+
+    def test_simultaneous_first_checkins_keep_the_first_zone(self):
+        self.db.add(UserSetting(user_id=self.user.id, key="time_zone", value="Pacific/Auckland"))
+        self.db.commit()
+        with self.hide_first_lookup(UserSetting):
+            result = self.checkin(tz="Europe/London")
+        self.assertEqual(self.zone_value(), "Pacific/Auckland")
+        self.assertEqual(result["local_date"], "2026-10-29")
+        self.assertEqual(self.db.query(UserDailyActivity).filter_by(user_id=self.user.id).count(), 1)
+
     def test_counts_today_once_per_day(self):
         self.assertEqual(self.checkin(), {"local_date": "2026-10-28", "days_recorded": 1})
         again = self.checkin()
