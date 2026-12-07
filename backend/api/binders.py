@@ -770,10 +770,10 @@ def update_binder(
             raise HTTPException(status_code=409, detail="Remove allocated deck copies before converting to a planned binder")
 
     if "is_public" in update.model_fields_set:
-        if not public_profiles_enabled(db):
-            raise HTTPException(status_code=403, detail="Public profiles are disabled by the administrator")
         if update.is_public is None:
             raise HTTPException(status_code=422, detail="Public sharing must be true or false")
+        if update.is_public and not public_profiles_enabled(db):
+            raise HTTPException(status_code=403, detail="Public profiles are disabled by the administrator")
         if update.is_public and requested_type != "collection":
             raise HTTPException(status_code=422, detail="Only collection binders can be shared publicly")
 

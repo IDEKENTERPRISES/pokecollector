@@ -275,24 +275,30 @@ class PriceHistoryResponse(BaseModel):
         from_attributes = True
 
 
+# Written values are bounded; stored ones may predate the limits and still load.
+BINDER_DESCRIPTION_MAX = 2000
+BINDER_COLOR_PATTERN = r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$"
+BINDER_ICON_MAX = 100000  # sprite ids are 1-151 in the picker; form ids sit above 10000
+
+
 class BinderCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
-    description: Optional[str] = None
-    color: str = "#EE1515"
+    description: Optional[str] = Field(default=None, max_length=BINDER_DESCRIPTION_MAX)
+    color: str = Field(default="#EE1515", pattern=BINDER_COLOR_PATTERN)
     binder_type: str = "collection"
     format: Optional[str] = None
     target_size: Optional[Literal[20, 40, 60]] = None
-    icon_pokemon_id: Optional[int] = None
+    icon_pokemon_id: Optional[int] = Field(default=None, ge=0, le=BINDER_ICON_MAX)
 
 
 class BinderUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=255)
-    description: Optional[str] = None
-    color: Optional[str] = None
+    description: Optional[str] = Field(default=None, max_length=BINDER_DESCRIPTION_MAX)
+    color: Optional[str] = Field(default=None, pattern=BINDER_COLOR_PATTERN)
     binder_type: Optional[str] = None
     format: Optional[str] = None
     target_size: Optional[Literal[20, 40, 60]] = None
-    icon_pokemon_id: Optional[int] = None
+    icon_pokemon_id: Optional[int] = Field(default=None, ge=0, le=BINDER_ICON_MAX)
     is_public: Optional[bool] = None
     pocket_layout: Optional[Literal[4, 9, 12]] = None
 
@@ -305,7 +311,7 @@ class BinderSlotItem(BaseModel):
 
 class BinderSlotsReplace(BaseModel):
     version: str
-    slots: List[BinderSlotItem]
+    slots: List[BinderSlotItem] = Field(max_length=10000)
 
 
 class BinderCardUpdate(BaseModel):
@@ -345,14 +351,14 @@ class DeckCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     binder_type: Literal["deck", "physical_deck"] = "deck"
     target_size: Literal[20, 40, 60] = 60
-    description: Optional[str] = None
+    description: Optional[str] = Field(default=None, max_length=BINDER_DESCRIPTION_MAX)
     format: Literal["Standard", "Expanded", "Unlimited", "Casual"] = "Casual"
 
 
 class DeckUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=255)
     target_size: Optional[Literal[20, 40, 60]] = None
-    description: Optional[str] = None
+    description: Optional[str] = Field(default=None, max_length=BINDER_DESCRIPTION_MAX)
     format: Optional[Literal["Standard", "Expanded", "Unlimited", "Casual"]] = None
     is_public: Optional[bool] = None
 
