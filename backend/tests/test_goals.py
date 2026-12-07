@@ -167,8 +167,17 @@ class ProgressTests(GoalBase):
         goal = self.goal("custom", {"card_ids": ["tst-001_en", "big-001_en", "gone_en"]})
         self.own("tst-001")
         result = self.progress(goal)
-        self.assertEqual((result["owned"], result["total"]), (1, 2))
+        self.assertEqual((result["owned"], result["total"]), (1, 3))  # the unknown card stays in the total
         self.assertEqual(result["cost_to_finish"], 30.0)
+
+    def test_custom_goal_keeps_unavailable_cards_in_the_total(self):
+        goal = self.goal("custom", {"card_ids": ["tst-001_en", "big-001_en", "gone_en"]})
+        self.own("tst-001")
+        self.own("big-001")
+        result = self.progress(goal)
+        self.assertEqual((result["owned"], result["total"], result["unavailable"]), (2, 3, 1))
+        self.assertLess(result["percent"], 100)
+        self.assertEqual(self.progress(self.goal("set", {"set_id": "tst", "lang": "en"}))["unavailable"], 0)
 
     def test_other_trainers_cards_do_not_count(self):
         goal = self.goal("set", {"set_id": "tst", "lang": "en"})
@@ -284,6 +293,47 @@ class MilestoneTests(GoalBase):
         self.db.commit()
         self.evaluate()
         self.assertEqual(self.queue(), [])
+
+    def test_a_goal_that_grew_announces_its_milestones_again(self):
+        self.own_n(1, 10)
+        self.evaluate()  # silent backfill: 100 %
+        self.db.add(_card("tst-011", price=1.0))
+        self.db.commit()
+        self.evaluate()  # 10/11 = 90.9 %: the 100 milestone is dropped
+        self.db.refresh(self.goal_row)
+        self.assertEqual(self.goal_row.milestones, [50, 75, 90])
+        self.assertIsNone(self.goal_row.completed_at)
+        self.own("tst-011")
+        self.evaluate()
+        self.db.refresh(self.goal_row)
+        self.assertIsNotNone(self.goal_row.completed_at)
+        self.assertEqual([r.details["percent"] for r in self.queue()], [100])
+        # A second completion after more growth gets its own push and feed event.
+        self.db.add(_card("tst-012", price=1.0))
+        self.db.commit()
+        self.evaluate()
+        self.own("tst-012")
+        later = NOW + datetime.timedelta(days=1)
+        goals.evaluate_goals(self.db, self.user.id, later)
+        self.db.commit()
+        self.assertEqual([r.details["percent"] for r in self.queue()], [100, 100])
+        from models import UserEvent
+        self.assertEqual(self.db.query(UserEvent).filter_by(user_id=self.user.id, kind="goal_completed").count(), 2)
+
+    def test_removing_cards_keeps_milestones_and_does_not_re_announce(self):
+        self.evaluate()
+        self.own_n(1, 10)
+        self.evaluate()
+        self.assertEqual(len(self.queue()), 1)
+        self.db.query(CollectionItem).filter_by(user_id=self.user.id, card_id="tst-010_en").delete()
+        self.db.commit()
+        self.evaluate()
+        self.db.refresh(self.goal_row)
+        self.assertEqual(self.goal_row.milestones, [50, 75, 90, 100])
+        self.assertIsNotNone(self.goal_row.completed_at)
+        self.own("tst-010")
+        self.evaluate()
+        self.assertEqual(len(self.queue()), 1)
 
     def test_category_off_queues_nothing(self):
         self.db.add(UserSetting(user_id=self.user.id, key="notify_goal_milestones", value="false"))

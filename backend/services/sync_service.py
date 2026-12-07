@@ -968,6 +968,16 @@ def _perform_full_sync_locked(db: Session) -> dict:
 
         db.commit()
         logger.info(f"Synced {sets_updated} sets")
+        try:
+            from services.new_sets import expire_new_sets
+
+            expired = expire_new_sets(db)
+            db.commit()
+            if expired:
+                logger.info("Stopped flagging %s old new set(s)", expired)
+        except Exception:
+            db.rollback()
+            logger.exception("Could not expire old new-set flags")
 
         # A first sync starts from an empty catalogue: every set would be "new".
         if known_set_ids:

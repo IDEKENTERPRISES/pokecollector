@@ -275,6 +275,16 @@ def resolve_units(ctx: GoalContext, goal) -> list[tuple]:
     return []
 
 
+def unavailable_units(ctx: GoalContext, goal, resolved: int) -> int:
+    """Custom-goal cards that no longer resolve (deleted, or hidden such as digital sets turned off).
+
+    They stay in the goal's total, so it cannot finish just because cards went away.
+    """
+    if goal.kind != "custom":
+        return 0
+    return max(0, len(list((goal.params or {}).get("card_ids") or [])) - resolved)
+
+
 def _unit_owned(ctx: GoalContext, candidates) -> bool:
     card_ids, pairs = ctx.owned()
     for row, variant in candidates:
@@ -308,7 +318,8 @@ def _card_entry(row, variant, price) -> dict:
 def progress_for(ctx: GoalContext, goal, detail: bool = False) -> dict:
     """Owned vs needed, percent, cost to finish and the cheapest missing cards of one goal."""
     units = resolve_units(ctx, goal)
-    total = len(units)
+    unavailable = unavailable_units(ctx, goal, len(units))
+    total = len(units) + unavailable
     owned = 0
     cost = 0.0
     unpriced = 0
@@ -333,6 +344,7 @@ def progress_for(ctx: GoalContext, goal, detail: bool = False) -> dict:
         "percent": percent,
         "cost_to_finish": round(cost, 2),
         "unpriced_missing": unpriced,
+        "unavailable": unavailable,
         "cheapest_missing": [_card_entry(row, variant, price) for price, row, variant in missing[:limit]],
     }
 
@@ -449,9 +461,20 @@ def evaluate_goals(db: Session, user_id: int, now: datetime.datetime, ctx: GoalC
     ctx = ctx or GoalContext(db, user_id)
     announced = []
     for goal in goals:
-        percent = progress_for(ctx, goal)["percent"]
+        progress = progress_for(ctx, goal)
+        percent = progress["percent"]
+        total = progress["total"]
         reached = thresholds_reached(percent)
         known = goal.milestones
+        if known is not None and goal.last_total is not None and total > goal.last_total:
+            # The goal grew (new cards released): milestones above the new percent can be crossed
+            # and announced again. Cards the trainer removed do not shrink the total, so they keep theirs.
+            kept = [t for t in known if t <= percent]
+            if kept != list(known):
+                known = kept
+                goal.milestones = kept
+                goal.completed_at = None
+        goal.last_total = total
         if known is None:
             goal.milestones = reached
         else:
@@ -461,10 +484,16 @@ def evaluate_goals(db: Session, user_id: int, now: datetime.datetime, ctx: GoalC
                 top = max(fresh)
                 try:
                     with db.begin_nested():
+                        details = {"goal_id": goal.id, "title": goal_title(db, goal), "percent": top}
                         queued = notifications.enqueue(
-                            db, user_id, "goal_milestones", f"goal:{goal.id}:{top}", now=now,
-                            details={"goal_id": goal.id, "title": goal_title(db, goal), "percent": top},
+                            db, user_id, "goal_milestones", f"goal:{goal.id}:{top}", now=now, details=details,
                         )
+                        if not queued:
+                            # Crossed again after the goal grew: the first crossing used the plain key.
+                            queued = notifications.enqueue(
+                                db, user_id, "goal_milestones", f"goal:{goal.id}:{top}:{now:%Y%m%d%H%M%S}",
+                                now=now, details=details,
+                            )
                     if queued:
                         announced.append(goal.id)
                 except Exception:
@@ -477,12 +506,16 @@ def evaluate_goals(db: Session, user_id: int, now: datetime.datetime, ctx: GoalC
             if known is not None:
                 from services.progress.evaluator import EVENT_GOAL_COMPLETED, record_event
 
-                record_event(
-                    db, user_id, EVENT_GOAL_COMPLETED,
-                    dedupe_key=f"{EVENT_GOAL_COMPLETED}:{goal.id}",
-                    subject_key=str(goal.id),
-                    payload={"goal_id": goal.id, "goal_kind": goal.kind, "title": goal_title(db, goal)},
-                    occurred_at=now,
-                )
+                key = f"{EVENT_GOAL_COMPLETED}:{goal.id}"
+                payload = {"goal_id": goal.id, "goal_kind": goal.kind, "title": goal_title(db, goal)}
+                if not record_event(
+                    db, user_id, EVENT_GOAL_COMPLETED, dedupe_key=key, subject_key=str(goal.id),
+                    payload=payload, occurred_at=now,
+                ):
+                    # Completed again after the goal grew: the first completion used the plain key.
+                    record_event(
+                        db, user_id, EVENT_GOAL_COMPLETED, dedupe_key=f"{key}:{now:%Y%m%d%H%M%S}",
+                        subject_key=str(goal.id), payload=payload, occurred_at=now,
+                    )
     db.flush()
     return announced
