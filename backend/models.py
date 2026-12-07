@@ -1,6 +1,6 @@
 from sqlalchemy import (
     Column, String, Integer, Float, DateTime, Date, Boolean,
-    CheckConstraint, ForeignKey, Text, JSON, UniqueConstraint, LargeBinary, Index, Table
+    CheckConstraint, ForeignKey, Text, JSON, UniqueConstraint, LargeBinary, Index, Table, text
 )
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -1075,6 +1075,12 @@ class UserXpLedger(Base):
     __table_args__ = (UniqueConstraint("user_id", "source", "source_key", name="uq_user_xp_ledger_source"),)
 
 
+# Categories that may queue the same subject again after a while (`repeat_days`); every other category
+# is queued once per subject, which the partial unique index below enforces.
+NOTIFICATION_REPEATING_CATEGORIES = ("wishlist_alerts", "wishlist_dips", "big_movers")
+NOTIFICATION_ONCE_WHERE = "category NOT IN (" + ", ".join(f"'{c}'" for c in NOTIFICATION_REPEATING_CATEGORIES) + ")"
+
+
 class NotificationQueue(Base):
     """A notification waiting to go out: instant ones wait for quiet hours to end, digest ones for the digest."""
 
@@ -1091,7 +1097,13 @@ class NotificationQueue(Base):
     # Read when the push is built; NULL for rows queued before this column existed.
     details = Column(JSON, nullable=True)
 
-    __table_args__ = (Index("ix_notification_queue_subject", "user_id", "category", "subject_key"),)
+    __table_args__ = (
+        Index("ix_notification_queue_subject", "user_id", "category", "subject_key"),
+        Index(
+            "uq_notification_queue_once", "user_id", "category", "subject_key", unique=True,
+            postgresql_where=text(NOTIFICATION_ONCE_WHERE), sqlite_where=text(NOTIFICATION_ONCE_WHERE),
+        ),
+    )
 
 
 class SwapOffer(Base):

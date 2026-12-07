@@ -171,7 +171,7 @@ class NotificationLoopIsolationTests(NotificationTestCase):
             if user_id == self.b.id:
                 raise RuntimeError("boom")
             sent.append(user_id)
-            return None
+            return {"sent": 1, "removed": 0}
         # `_send` runs after a row is marked sent, so a raise there is the worst case for the middle row.
         with patch.object(n, "_send", side_effect=send), patch.object(n, "_sent_reason", return_value="ok"):
             with self.assertLogs("services.notifications", "ERROR"):

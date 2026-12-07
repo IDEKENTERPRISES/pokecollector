@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from api.auth import get_current_user
 from database import get_db
 from models import User, UserAchievement, UserEvent
-from services import delights, recap
+from services import delights, notifications, recap
 from services.progress import daily
 from services.progress.checkin import CheckinError, record_checkin
 from services.progress.state import mark_users_dirty
@@ -188,7 +188,12 @@ def answer_wtp(
 @router.get("/recap/weekly")
 def weekly_recap(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """The last complete Monday–Sunday week (the ending week from Sunday 18:00 local time)."""
-    return recap.weekly_recap(db, current_user.id)
+    data = recap.weekly_recap(db, current_user.id)
+    if data.get("show") and data.get("has_activity"):
+        # The Home card is showing this week, so its held push is not needed any more.
+        if notifications.mark_seen_in_app(db, current_user.id, "weekly_recap", f"week:{data['week_key']}"):
+            db.commit()
+    return data
 
 
 @router.get("/wrapped")
@@ -204,9 +209,12 @@ def wrapped(
     if preview_date and recap.preview_enabled():
         today = datetime.date.fromisoformat(preview_date)
     try:
-        return recap.wrapped(db, current_user.id, year, today)
+        data = recap.wrapped(db, current_user.id, year, today)
     except recap.WrappedUnavailable:
         raise HTTPException(status_code=404, detail="Wrapped is not available yet")
+    if notifications.mark_seen_in_app(db, current_user.id, "wrapped", f"wrapped:{year}"):
+        db.commit()
+    return data
 
 
 @router.get("/on-this-day")

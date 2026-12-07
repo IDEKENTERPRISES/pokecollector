@@ -330,6 +330,18 @@ class ApiTests(ApiBase):
         for key in ("show", "has_activity", "cards_added", "value", "best_pull", "closest_set", "streak", "badges"):
             self.assertIn(key, body)
 
+    def test_opening_wrapped_marks_its_held_push_done(self):
+        from models import NotificationQueue
+        self.db.add(NotificationQueue(user_id=self.user.id, category="wrapped", subject_key="wrapped:2020"))
+        self.db.add(NotificationQueue(user_id=self.user.id, category="wrapped", subject_key="wrapped:2019"))
+        self.db.commit()
+        with patch.dict(os.environ, {recap.PREVIEW_ENV: "1"}):
+            response = self.client.get("/api/progress/wrapped?year=2020&preview_date=2020-12-05")
+        self.assertEqual(response.status_code, 200, response.text)
+        rows = {r.subject_key: r.sent_at for r in self.db.query(NotificationQueue).all()}
+        self.assertIsNotNone(rows["wrapped:2020"])
+        self.assertIsNone(rows["wrapped:2019"])
+
     def test_wrapped_is_404_outside_the_window_and_ignores_preview_date_without_the_env(self):
         # 2020's window closed long ago, so these stay 404 whatever day the suite runs.
         with patch.dict(os.environ, {recap.PREVIEW_ENV: ""}):
