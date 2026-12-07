@@ -294,7 +294,7 @@ responses.
 - anonymous serializers query catalogue cards directly and exclude Wishlist
   alert state, notification history, collection ownership, physical allocation,
   purchase, condition, private-photo, and internal-row data
-- private custom cards are excluded from public Wishlists and block Deck sharing
+- private custom cards are excluded from public Wishlists and public Binders (cards, counts and values) and block Deck sharing
 - every successful anonymous response requires the global feature, a live public
   owner profile, and the relevant Wishlist or Card List opt-in; responses require
   cache revalidation so revocation takes effect immediately
