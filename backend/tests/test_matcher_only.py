@@ -302,6 +302,18 @@ class MatcherOnlyTests(unittest.TestCase):
         self.use(FakeMatcher(unsure_result()))
         self.assertEqual(self.scan()["recognized"]["_picture"]["path"], "forced")
 
+    def test_one_off_model_failures_are_retried_not_reported_as_a_missing_index(self):
+        self.switch(True)
+        for reason in ("model_error", "ocr_missing"):
+            self.use(None, reason=reason)
+            with self.assertRaises(scan_queue.TransientScanError) as error:
+                self.scan()
+            self.assertEqual(error.exception.retry_reason, scan_queue.MATCHER_UNAVAILABLE_REASON)
+            self.assertNotIn("index", str(error.exception))
+        self.use(None, reason="model_missing")
+        with self.assertRaises(scan_queue.PermanentScanError):
+            self.scan()
+
     def test_the_index_not_being_ready_is_a_clear_message_and_never_a_fallback(self):
         self.switch(True)
         self.use(None, reason="index_not_built")
