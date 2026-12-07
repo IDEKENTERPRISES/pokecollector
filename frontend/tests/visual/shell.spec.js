@@ -82,6 +82,15 @@ const sample = pattern => SAMPLE[pattern] ?? pattern
 test.describe('shell on a phone', () => {
   test.skip(({ viewport }) => viewport.width >= 1024, 'the phone shell is not shown at desktop width')
 
+  // These tests check routes, titles and back targets, not animation, so the slide transitions are
+  // off (reduced motion). WebKit intermittently crashes its renderer ("Target crashed", "WebKit
+  // encountered an internal error") while it captures a page for a view transition, which killed
+  // whichever navigation test happened to be running. The slide test below turns the transitions
+  // back on, with a stubbed `startViewTransition`.
+  test.beforeEach(async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+  })
+
   // One test per route: a fresh page each time (one long test made WebKit in CI run out of steam).
   for (const route of ROUTES) {
     const url = sample(route.path)
@@ -135,13 +144,31 @@ test.describe('shell on a phone', () => {
     const url = sample(route.path)
     test(`${route.path}: back lands on the parent`, async ({ page }) => {
       await installApi(page, { queue: route.path === '/offline' })
+      // Record every location the app commits. Some parents redirect on arrival (`/sets` replaces
+      // itself with the one language's list), so the parent can be on screen for a single commit;
+      // checking the URL after the tap can miss it, while the record cannot.
+      await page.addInitScript(() => {
+        window.__visited = []
+        for (const method of ['pushState', 'replaceState']) {
+          const original = history[method]
+          history[method] = function (state, title, target) {
+            if (target != null) window.__visited.push(new URL(String(target), location.href).pathname)
+            return original.apply(this, arguments)
+          }
+        }
+      })
       await page.goto(url)
       await expect(page.getByTestId('nav-title')).toHaveText(lookup(titleKeyForPath(url)))
       // The page may register its own nav bar options as its chunk loads, which re-renders the bar
       // under the pointer; retry the tap until it lands.
+      const parent = parentForPath(url)
       await expect(async () => {
+        await page.evaluate(() => { window.__visited = [] })
         await page.getByTestId('nav-back').click({ timeout: 3000 })
-        await expect(page).toHaveURL(new RegExp(`${parentForPath(url)}$`), { timeout: 3000 })
+        await expect.poll(
+          async () => [...await page.evaluate(() => window.__visited), new URL(page.url()).pathname],
+          { timeout: 3000 },
+        ).toContain(parent)
       }, url).toPass({ timeout: 25000 })
     })
   }
@@ -366,6 +393,7 @@ test.describe('shell on a phone', () => {
   })
 
   test('slide transitions: a push and the Back button animate, tab switches do not, reduced motion turns them off', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
     await page.addInitScript(() => {
       window.__vt = []
       document.startViewTransition = callback => {
