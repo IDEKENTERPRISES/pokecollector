@@ -308,9 +308,10 @@ def _load_user_stats(db: Session, user_ids: list[int] | None = None, price_field
 
     for user in users:
         rows = items_by_user.get(user.id, [])
-        total_cards = sum(row.quantity or 0 for row in rows)
-        unique_card_ids = {row.card_id for row in rows}
-        valuation = calculate_portfolio_valuation(db, user.id, price_field)
+        # What other trainers see leaves custom cards out; count and value come from the same rows.
+        valuation = calculate_portfolio_valuation(db, user.id, price_field, include_custom=False)
+        total_cards = valuation.total_cards
+        unique_cards = valuation.unique_cards
 
         most_valuable = None
         if rows:
@@ -343,7 +344,7 @@ def _load_user_stats(db: Session, user_ids: list[int] | None = None, price_field
             "avatar_id": user.avatar_id,
             "role": user.role,
             "total_cards": total_cards,
-            "unique_cards": len(unique_card_ids),
+            "unique_cards": unique_cards,
             "total_value": round(total_value, 2),
             "most_valuable_card": most_valuable,
             "sets_completed": sets_completed,

@@ -11,6 +11,7 @@ from services.new_sets import unseen_new_set_filter
 from services.portfolio_valuation import (
     PORTFOLIO_CALCULATION_VERSION,
     calculate_portfolio_valuation,
+    collection_items_for_valuation,
     portfolio_snapshot_payload,
 )
 import datetime
@@ -28,12 +29,7 @@ def get_dashboard(
     price_field = normalize_price_field(price_field)
 
     # Collection stats
-    items = db.query(CollectionItem).join(Card, Card.id == CollectionItem.card_id).options(
-        joinedload(CollectionItem.card)
-    ).filter(
-        CollectionItem.user_id == current_user.id,
-        visible_any_card_filter(db, current_user.id, "all"),
-    ).all()
+    items = collection_items_for_valuation(db, current_user.id)
     _annotate_scan_photos(db, current_user, items)
 
     total_cards = sum(item.quantity for item in items)
