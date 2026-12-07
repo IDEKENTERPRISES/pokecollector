@@ -4,7 +4,7 @@ import unittest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from api.analytics import _take_portfolio_snapshot
+from api.analytics import _take_portfolio_snapshot, get_investment_tracker
 from api.dashboard import get_dashboard
 from database import Base
 from models import (
@@ -419,6 +419,73 @@ class PortfolioValuationTests(unittest.TestCase):
             self.assertEqual(snapshot.total_pnl, dashboard["pnl"])
             self.assertEqual(snapshot.products_value, dashboard["product_value"])
             self.assertEqual(snapshot.products_cost, dashboard["products_cost"])
+
+
+    def tracker(self, period="max", price_field="price_trend"):
+        return get_investment_tracker(period=period, price_field=price_field, db=self.db, current_user=self.user)
+
+    def stored_snapshot(self, when, value):
+        self.db.add(PortfolioSnapshot(
+            date=when, user_id=self.user.id, total_value=value, total_cost=value / 2, total_cards=1,
+            calculation_version=PORTFOLIO_CALCULATION_VERSION,
+        ))
+        self.db.commit()
+
+    def test_the_chart_reads_without_writing_and_ends_on_the_live_valuation(self):
+        self.add_product(purchase_price=50, current_value=70)
+        now = datetime.datetime.utcnow()
+        self.stored_snapshot(now - datetime.timedelta(days=3), 10)
+        before = self.db.query(PortfolioSnapshot).count()
+
+        points = self.tracker("1m")
+        self.tracker("max")
+        self.tracker("1d")
+
+        self.assertEqual(self.db.query(PortfolioSnapshot).count(), before)
+        live = calculate_portfolio_valuation(self.db, self.user.id, "price_trend")
+        self.assertEqual(points[-1]["value"], live.total_value)
+        self.assertEqual(points[-1]["cost"], live.active_cost_basis)
+        self.assertEqual(points[-1]["pnl"], live.total_pnl)
+        self.assertFalse(points[-1]["legacy"])
+        self.assertEqual(points[0]["value"], 10)
+
+    def test_the_chart_works_with_no_stored_rows(self):
+        self.add_product(purchase_price=50, current_value=70)
+        points = self.tracker("max")
+        self.assertEqual(len(points), 1)
+        self.assertEqual(points[0]["value"], calculate_portfolio_valuation(self.db, self.user.id).total_value)
+        self.assertEqual(self.db.query(PortfolioSnapshot).count(), 0)
+
+    def test_the_chart_period_limits_stored_rows_but_keeps_the_live_point(self):
+        now = datetime.datetime.utcnow()
+        self.stored_snapshot(now - datetime.timedelta(days=400), 5)
+        self.stored_snapshot(now - datetime.timedelta(days=2), 6)
+        self.assertEqual(len(self.tracker("1w")), 2)
+        self.assertEqual(len(self.tracker("1y")), 2)
+        self.assertEqual(len(self.tracker("max")), 3)
+
+    def test_the_sync_snapshot_skips_deactivated_trainers(self):
+        self.other_user.is_active = False
+        self.db.commit()
+        take_portfolio_snapshot(self.db)
+        owners = {row.user_id for row in self.db.query(PortfolioSnapshot).all()}
+        self.assertEqual(owners, {self.user.id})
+        # Asking for one trainer by id still works.
+        take_portfolio_snapshot(self.db, self.other_user.id)
+        self.assertEqual(self.db.query(PortfolioSnapshot).filter_by(user_id=self.other_user.id).count(), 1)
+
+    def test_dashboard_value_history_covers_the_last_90_days_one_point_per_day(self):
+        now = datetime.datetime.utcnow()
+        self.stored_snapshot(now - datetime.timedelta(days=120), 1)
+        self.stored_snapshot(now - datetime.timedelta(days=80), 2)
+        for hours in (5, 3, 1):  # three snapshots on one recent day
+            self.stored_snapshot(now - datetime.timedelta(days=10) + datetime.timedelta(minutes=hours), 3 + hours)
+        history = get_dashboard(db=self.db, price_field="price_trend", current_user=self.user)["value_history"]
+        values = [point["value"] for point in history]
+        self.assertNotIn(1, values)
+        self.assertEqual(values[0], 2)
+        self.assertEqual(len(history), 2)
+        self.assertEqual(values[-1], 8)  # the last row of that day wins
 
 
 if __name__ == "__main__":
