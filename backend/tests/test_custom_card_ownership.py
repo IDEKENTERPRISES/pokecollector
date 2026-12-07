@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 try:
     from fastapi import HTTPException
-    from sqlalchemy import create_engine
+    from sqlalchemy import create_engine, text
     from sqlalchemy.orm import sessionmaker
 
     import database
@@ -391,6 +391,72 @@ class CustomCardOwnershipMigrationTests(unittest.TestCase):
         self.assertEqual(second_admin_item.card_id, clones[0].id)
         self.assertEqual(trainer_wishlist.card_id, clones[1].id)
         self.assertEqual(trainer_binder_card.card_id, clones[1].id)
+
+
+@unittest.skipUnless(TEST_DEPS_AVAILABLE, "SQLAlchemy is not installed")
+class CustomCardDeleteWithAllocationsTests(unittest.TestCase):
+    """Foreign keys are enforced here, as on PostgreSQL."""
+
+    def setUp(self):
+        from sqlalchemy import event
+        from sqlalchemy.pool import StaticPool
+
+        self.engine = create_engine(
+            "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        event.listen(self.engine, "connect", lambda conn, _: conn.execute("PRAGMA foreign_keys=ON"))
+        Base.metadata.create_all(self.engine)
+        self.db = sessionmaker(bind=self.engine)()
+        self.owner = User(username="owner", hashed_password="x", role="trainer", is_active=True)
+        self.db.add_all([
+            self.owner,
+            Setting(key="tcgdex_sync_languages", value="en,de"),
+            Setting(key="tcgdex_digital_sets_enabled", value="false"),
+        ])
+        self.db.commit()
+        self.card = create_custom_card(
+            CardCustomCreate(name="Manual Pikachu", number="25", image_url="https://8.8.8.8/pikachu.jpg"),
+            db=self.db, current_user=self.owner,
+        )
+        self.item = CollectionItem(user_id=self.owner.id, card_id=self.card["id"], quantity=2, variant="Normal")
+        self.db.add(self.item)
+        self.db.commit()
+
+    def tearDown(self):
+        self.db.close()
+        self.engine.dispose()
+
+    def _allocate(self, binder_type="collection", name="Binder One"):
+        binder = Binder(name=name, user_id=self.owner.id, binder_type=binder_type)
+        self.db.add(binder)
+        self.db.flush()
+        self.db.add(BinderCard(binder_id=binder.id, card_id=self.card["id"], collection_item_id=self.item.id))
+        self.db.commit()
+
+    def test_pragma_is_on(self):
+        self.assertEqual(self.db.execute(text("PRAGMA foreign_keys")).scalar(), 1)
+
+    def test_delete_is_refused_while_a_copy_sits_in_a_binder_or_real_deck(self):
+        self._allocate("collection", "Binder One")
+        self._allocate("physical_deck", "Deck One")
+        with self.assertRaises(HTTPException) as caught:
+            delete_custom_card(self.card["id"], db=self.db, current_user=self.owner)
+        self.assertEqual(caught.exception.status_code, 409)
+        self.assertIn("Binder One", caught.exception.detail)
+        self.assertIn("Deck One (Real Deck)", caught.exception.detail)
+        self.assertIsNotNone(self.db.query(Card).filter(Card.id == self.card["id"]).first())
+        self.assertEqual(self.db.query(CollectionItem).filter_by(card_id=self.card["id"]).count(), 1)
+        self.assertEqual(self.db.query(BinderCard).filter_by(card_id=self.card["id"]).count(), 2)
+
+    def test_delete_works_without_allocations_and_clears_planned_entries(self):
+        planned = Binder(name="Plan", user_id=self.owner.id, binder_type="deck")
+        self.db.add(planned)
+        self.db.flush()
+        self.db.add(BinderCard(binder_id=planned.id, card_id=self.card["id"], collection_item_id=None))
+        self.db.commit()
+        delete_custom_card(self.card["id"], db=self.db, current_user=self.owner)
+        self.assertIsNone(self.db.query(Card).filter(Card.id == self.card["id"]).first())
+        self.assertEqual(self.db.query(CollectionItem).filter_by(card_id=self.card["id"]).count(), 0)
+        self.assertEqual(self.db.query(BinderCard).filter_by(card_id=self.card["id"]).count(), 0)
 
 
 if __name__ == "__main__":
