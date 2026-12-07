@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session, joinedload
 from api.auth import get_current_user
+from api.analytics import _CHART_COLUMNS, _downsample
 from api.collection import _annotate_scan_photos
 from database import get_db
 from models import CollectionItem, Card, Set, PortfolioSnapshot, SyncLog, User
@@ -111,13 +112,14 @@ def get_dashboard(
             },
         })
 
-    # Portfolio value history (last 90 days)
-    snapshots = db.query(PortfolioSnapshot).filter(
-        PortfolioSnapshot.user_id == current_user.id
+    # Portfolio value history: the last 90 days, one point per day
+    history_start = datetime.datetime.utcnow() - datetime.timedelta(days=90)
+    snapshots = _downsample(db.query(*(getattr(PortfolioSnapshot, name) for name in _CHART_COLUMNS)).filter(
+        PortfolioSnapshot.user_id == current_user.id,
+        PortfolioSnapshot.date >= history_start,
     ).order_by(
-        PortfolioSnapshot.date.desc()
-    ).limit(90).all()
-    snapshots.reverse()
+        PortfolioSnapshot.date.asc()
+    ).all(), "3m")  # one point per day
 
     value_history = [portfolio_snapshot_payload(snapshot) for snapshot in snapshots]
 

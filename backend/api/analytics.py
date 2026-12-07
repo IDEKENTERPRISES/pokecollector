@@ -15,6 +15,7 @@ from services.portfolio_valuation import (
     portfolio_snapshot_payload,
 )
 from models import CollectionItem, Card, PriceHistory, PortfolioSnapshot, Set, ProductLedgerEntry, Trade, TradeItem, User
+from types import SimpleNamespace
 from typing import Optional
 import datetime
 
@@ -272,7 +273,8 @@ def get_trades_summary(
 
 
 def _take_portfolio_snapshot(db: Session, user_id: int, price_field: str = "price_trend"):
-    """Insert a new portfolio snapshot (called on every price sync)."""
+    """Insert a new portfolio snapshot. Not used by the chart route (reading never writes);
+    the price sync stores the history (`sync_service.take_portfolio_snapshot`)."""
     now = datetime.datetime.utcnow()
     valuation = calculate_portfolio_valuation(db, user_id, price_field)
 
@@ -334,6 +336,13 @@ def _downsample(snapshots, period: str):
     return _bucket_by_week(snapshots)
 
 
+_CHART_COLUMNS = (
+    "date", "total_value", "total_cards", "total_cost", "calculation_version", "cards_value", "products_value",
+    "cards_cost", "products_cost", "performance_cost_basis", "realized_value", "unrealized_pnl", "realized_pnl",
+    "total_pnl", "product_value_fallback_count",
+)
+
+
 @router.get("/investment-tracker")
 def get_investment_tracker(
     period: str = Query('max'),
@@ -341,10 +350,13 @@ def get_investment_tracker(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Get portfolio value over time with optional period filtering and downsampling."""
-    # Always insert a fresh snapshot so the current state is represented
+    """Get portfolio value over time with optional period filtering and downsampling.
+
+    Reading never writes: the stored snapshots come from the price sync, and the current
+    state is added as the final point (computed now, not stored)."""
     price_field = normalize_price_field(price_field)
-    _take_portfolio_snapshot(db, current_user.id, price_field)
+    valuation = calculate_portfolio_valuation(db, current_user.id, price_field)
+    live_point = SimpleNamespace(date=datetime.datetime.utcnow(), **portfolio_snapshot_fields(valuation))
 
     period = period.lower()
 
@@ -365,12 +377,15 @@ def get_investment_tracker(
         cutoff = now - datetime.timedelta(days=365)
     # 'max' → no cutoff
 
-    query = db.query(PortfolioSnapshot).filter(
+    # Only the columns the chart needs, not whole ORM objects: "max" can be tens of thousands of rows.
+    query = db.query(*(getattr(PortfolioSnapshot, name) for name in _CHART_COLUMNS)).filter(
         PortfolioSnapshot.user_id == current_user.id
     ).order_by(PortfolioSnapshot.date.asc())
     if cutoff:
         query = query.filter(PortfolioSnapshot.date >= cutoff)
     snapshots = query.all()
+    # The live point goes in before thinning, so it takes its bucket like the newest stored row would.
+    snapshots.append(live_point)
 
     snapshots = _downsample(snapshots, period)
 

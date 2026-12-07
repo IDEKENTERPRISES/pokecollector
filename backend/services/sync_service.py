@@ -748,7 +748,10 @@ def take_portfolio_snapshot(db: Session, user_id: int | None = None):
     now = datetime.datetime.utcnow()
 
     if user_id is None:
-        user_ids = [row.id for row in db.query(User.id).all()]
+        # Deactivated trainers get no history rows (a missing flag counts as active).
+        user_ids = [row.id for row in db.query(User.id).filter(
+            or_(User.is_active.is_(True), User.is_active.is_(None))
+        ).all()]
     else:
         user_ids = [user_id]
 
