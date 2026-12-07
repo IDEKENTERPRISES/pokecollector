@@ -4,6 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Iterable
 
+from sqlalchemy import and_
 from sqlalchemy.orm import Session, joinedload
 
 from models import (
@@ -15,7 +16,7 @@ from models import (
     ProductPurchase,
 )
 from services.card_values import effective_market_price, normalize_price_field
-from services.card_visibility import visible_card_filter
+from services.card_visibility import visible_any_card_filter, visible_card_filter
 from services.money import finite_or_zero, stored_money
 from services.product_ledger import product_effective_value, product_lifecycle_status
 
@@ -40,6 +41,7 @@ class PortfolioValuation:
     products_sold_revenue: float
     product_card_realized_gains: float
     products_realized_pnl: float
+    unique_cards: int = 0
 
     def as_dict(self) -> dict:
         return {
@@ -113,12 +115,23 @@ def portfolio_snapshot_payload(snapshot) -> dict:
     }
 
 
-def _collection_items(db: Session, user_id: int) -> list[CollectionItem]:
+def collection_items_for_valuation(db: Session, user_id: int, include_custom: bool = True) -> list[CollectionItem]:
+    """The one rule for which owned cards count toward value, cost and card totals.
+
+    The trainer's own screens (dashboard, chart, stored snapshots) count catalogue cards plus their own
+    custom cards (`include_custom=True`). What other trainers see (leaderboard, compare, public figures)
+    leaves custom cards out of count and value alike (`include_custom=False`): custom cards are private
+    and their prices are set by the owner."""
+    card_rule = (
+        visible_any_card_filter(db, user_id, "all")
+        if include_custom
+        else and_(Card.is_custom == False, visible_card_filter(db, user_id, "all"))  # noqa: E712
+    )
     return db.query(CollectionItem).join(Card, Card.id == CollectionItem.card_id).options(
         joinedload(CollectionItem.card)
     ).filter(
         CollectionItem.user_id == user_id,
-        visible_card_filter(db, user_id, "all"),
+        card_rule,
     ).all()
 
 
@@ -127,6 +140,7 @@ def calculate_portfolio_valuation(
     user_id: int,
     price_field: str = "price_trend",
     collection_items: Iterable[CollectionItem] | None = None,
+    include_custom: bool = True,
 ) -> PortfolioValuation:
     """Calculate the authoritative combined card and product valuation.
 
@@ -141,7 +155,10 @@ def calculate_portfolio_valuation(
     both asset value and cost are counted exactly once.
     """
     price_field = normalize_price_field(price_field)
-    items = list(collection_items) if collection_items is not None else _collection_items(db, user_id)
+    items = (
+        list(collection_items) if collection_items is not None
+        else collection_items_for_valuation(db, user_id, include_custom)
+    )
 
     card_value = sum(
         effective_market_price(item.card, item.variant, price_field) * int(item.quantity or 0)
@@ -239,7 +256,7 @@ def calculate_portfolio_valuation(
     linked_cards_value = sum(
         effective_market_price(entry.card, entry.variant, price_field) * max(int(entry.active_quantity or 0), 0)
         for entry in product_cards
-        if entry.card
+        if entry.card and (include_custom or not entry.card.is_custom)
     )
     standalone_card_value = max(card_value - linked_cards_value, 0.0)
     total_value = card_value + product_value
@@ -272,6 +289,7 @@ def calculate_portfolio_valuation(
         realized_pnl=round(realized_pnl, 2),
         total_pnl=round(total_pnl, 2),
         total_cards=total_cards,
+        unique_cards=len(items),
         product_value_fallback_count=product_value_fallback_count,
         products_needing_review_count=products_needing_review_count,
         products_sold_cost=round(products_sold_cost, 2),

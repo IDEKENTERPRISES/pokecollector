@@ -6,11 +6,13 @@ from sqlalchemy.orm import sessionmaker
 
 from api.analytics import _take_portfolio_snapshot, get_investment_tracker
 from api.dashboard import get_dashboard
+from api.social import _load_user_stats
 from database import Base
 from models import (
     Card,
     CollectionItem,
     PortfolioSnapshot,
+    Setting,
     ProductCard,
     ProductLedgerEntry,
     ProductPurchase,
@@ -486,6 +488,64 @@ class PortfolioValuationTests(unittest.TestCase):
         self.assertEqual(values[0], 2)
         self.assertEqual(len(history), 2)
         self.assertEqual(values[-1], 8)  # the last row of that day wins
+
+
+    def add_unsynced_custom_card(self, quantity=2, price=7.0):
+        """A custom card in a language the server does not sync (it takes the language of its set)."""
+        self.db.add(Setting(key="tcgdex_sync_languages", value="en"))
+        card = Card(
+            id="custom-ja-1", name="Home-made Pikachu", set_id="custom", number="1", lang="ja",
+            is_custom=True, custom_owner_id=self.user.id, price_trend=price, price_market=price,
+        )
+        self.db.add(card)
+        self.db.commit()
+        self.db.add(CollectionItem(
+            card_id=card.id, user_id=self.user.id, quantity=quantity, condition="NM", variant="Normal",
+            lang="ja", purchase_price=1,
+        ))
+        self.db.commit()
+
+    def test_own_screens_agree_on_which_cards_count(self):
+        self.add_item(quantity=1)
+        self.add_unsynced_custom_card(quantity=2, price=7.0)  # 1 x 10 + 2 x 7
+        dashboard = get_dashboard(db=self.db, price_field="price_trend", current_user=self.user)
+        live = get_investment_tracker(
+            period="max", price_field="price_trend", db=self.db, current_user=self.user)[-1]
+        take_portfolio_snapshot(self.db, self.user.id)
+        stored = self.db.query(PortfolioSnapshot).one()
+        self.assertEqual(dashboard["total_value"], 24)
+        self.assertEqual(live["value"], dashboard["total_value"])
+        self.assertEqual(live["cost"], dashboard["total_cost"])
+        self.assertEqual(live["pnl"], dashboard["pnl"])
+        self.assertEqual(stored.total_value, dashboard["total_value"])
+        self.assertEqual(dashboard["total_cards"], 3)
+
+    def test_the_leaderboard_leaves_custom_cards_out_of_count_and_value(self):
+        self.add_item(quantity=1)
+        self.add_unsynced_custom_card(quantity=2, price=7.0)
+        stats = _load_user_stats(self.db, price_field="price_trend")[self.user.id]
+        self.assertEqual(stats["total_value"], 10)
+        self.assertEqual(stats["total_cards"], 1)
+        self.assertEqual(stats["unique_cards"], 1)
+        # A catalogue card in a language that is not synced is out of both numbers too.
+        self.assertEqual(
+            calculate_portfolio_valuation(self.db, self.user.id, include_custom=False).total_cards, 1)
+
+    def test_the_leaderboard_count_and_value_use_the_same_rows(self):
+        self.add_item(quantity=3)
+        stats = _load_user_stats(self.db, price_field="price_trend")[self.user.id]
+        valuation = calculate_portfolio_valuation(self.db, self.user.id, include_custom=False)
+        self.assertEqual((stats["total_cards"], stats["total_value"]), (valuation.total_cards, valuation.total_value))
+        self.assertEqual(stats["total_value"], 30)
+
+    def test_a_week_across_new_year_is_one_bucket(self):
+        from types import SimpleNamespace
+        from api.analytics import _bucket_by_week
+        days = [datetime.datetime(2026, 12, 28), datetime.datetime(2026, 12, 31),
+                datetime.datetime(2027, 1, 1), datetime.datetime(2027, 1, 3),
+                datetime.datetime(2027, 1, 4)]
+        buckets = _bucket_by_week([SimpleNamespace(date=day) for day in days])
+        self.assertEqual([b.date for b in buckets], [datetime.datetime(2027, 1, 3), datetime.datetime(2027, 1, 4)])
 
 
 if __name__ == "__main__":

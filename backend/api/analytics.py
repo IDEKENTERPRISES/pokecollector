@@ -288,11 +288,11 @@ def _take_portfolio_snapshot(db: Session, user_id: int, price_field: str = "pric
 
 
 def _bucket_by_week(snapshots):
-    """Keep the last snapshot per ISO week."""
+    """Keep the last snapshot per ISO week (so the days around New Year are one week)."""
     buckets = {}
     for s in snapshots:
-        bucket = s.date.strftime('%Y-W%W')
-        buckets[bucket] = s
+        iso = s.date.isocalendar()
+        buckets[(iso[0], iso[1])] = s
     return list(buckets.values())
 
 
