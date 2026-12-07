@@ -122,14 +122,9 @@ def mark_unlocks_seen(
     return {"marked": count, "quests_marked": quests_marked}
 
 
-def _requested_day(db: Session, user_id: int, value):
-    today = daily.local_today(daily.user_zone(db, user_id))
-    if value is None:
-        return today
-    try:
-        return daily.parse_local_date(value, today)
-    except CheckinError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+def _today(db: Session, user_id: int) -> datetime.date:
+    """The only day the server ever records: its own clock in the trainer's stored time zone."""
+    return daily.local_today(daily.user_zone(db, user_id))
 
 
 @router.get("/today")
@@ -138,8 +133,9 @@ def today_card(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """The Today card: streak, three quests, XP and level, the Pokémon of the day's ownership."""
-    day = _requested_day(db, current_user.id, date)
+    """The Today card: streak, three quests, XP and level, the Pokémon of the day's ownership.
+    Always today by the server's clock; a `date` from the client is accepted but ignored."""
+    day = _today(db, current_user.id)
     return daily.today_summary(db, current_user.id, day)
 
 
@@ -154,7 +150,7 @@ def view_pokemon_of_day(
     db: Session = Depends(get_db),
 ):
     """The trainer looked at today's Pokémon: the "look at today's Pokémon" quest."""
-    day = _requested_day(db, current_user.id, body.date)
+    day = _today(db, current_user.id)
     daily.set_activity_flag(db, current_user.id, day, "viewed", True)
     db.commit()
     return daily.today_summary(db, current_user.id, day)
@@ -172,10 +168,12 @@ def answer_wtp(
     db: Session = Depends(get_db),
 ):
     """Record the trainer's one try at Who's That Pokémon. The first answer for a date wins, so
-    replaying an offline result is harmless."""
+    replaying a result is harmless. Only today's puzzle can be answered; any other date is refused."""
     from services.progress.wtp import wtp_species
 
-    day = _requested_day(db, current_user.id, body.date)
+    day = _today(db, current_user.id)
+    if body.date != day.isoformat():
+        raise HTTPException(status_code=400, detail="only today's puzzle can be answered")
     answer = wtp_species(day)
     correct = body.dex_id == answer
     daily.set_activity_flag(db, current_user.id, day, "wtp", {"dex_id": body.dex_id, "correct": correct})

@@ -455,14 +455,44 @@ class DailyApiTests(ProgressTestBase):
         self.assertTrue(body["today"]["wtp"]["played"])
         self.assertFalse(body["today"]["wtp"]["correct"])
 
-    def test_offline_answer_for_an_earlier_day_is_accepted_and_old_ones_are_not(self):
-        yesterday = self.today - datetime.timedelta(days=1)
-        ok = self.client.post(
-            "/api/progress/wtp/answer", json={"date": yesterday.isoformat(), "dex_id": wtp_species(yesterday)})
-        self.assertEqual(ok.status_code, 200, ok.text)
-        old = self.today - datetime.timedelta(days=40)
+    def day_rows(self):
+        return sorted(row.local_date for row in self.db.query(UserDailyActivity).filter_by(user_id=self.user.id))
+
+    def test_wtp_answers_for_any_day_but_today_are_refused(self):
+        before = self.day_rows()
+        for offset in (-1, -14, -40, 1, 5):
+            day = self.today + datetime.timedelta(days=offset)
+            response = self.client.post(
+                "/api/progress/wtp/answer", json={"date": day.isoformat(), "dex_id": wtp_species(day)})
+            self.assertEqual(response.status_code, 400, offset)
         self.assertEqual(self.client.post(
-            "/api/progress/wtp/answer", json={"date": old.isoformat(), "dex_id": 1}).status_code, 400)
+            "/api/progress/wtp/answer", json={"date": "junk", "dex_id": 1}).status_code, 400)
+        self.assertEqual(self.day_rows(), before)
+
+    def test_daily_view_ignores_a_client_date(self):
+        for offset in (-1, -14, 1):
+            day = self.today + datetime.timedelta(days=offset)
+            response = self.client.post("/api/progress/daily/view", json={"date": day.isoformat()})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["date"], self.today.isoformat())
+        self.assertEqual(self.day_rows(), [self.today])
+
+    def test_today_card_ignores_a_client_date(self):
+        before = self.day_rows()
+        yesterday = self.today - datetime.timedelta(days=1)
+        response = self.client.get(f"/api/progress/today?date={yesterday.isoformat()}")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["date"], self.today.isoformat())
+        self.assertEqual(self.day_rows(), before)
+
+    def test_activity_flags_never_create_a_past_or_future_day(self):
+        before = self.day_rows()
+        for offset in (-1, -14, 1):
+            day = self.today + datetime.timedelta(days=offset)
+            self.assertFalse(daily.set_activity_flag(self.db, self.user.id, day, "viewed", True))
+        self.assertEqual(self.day_rows(), before)
+        self.assertTrue(daily.set_activity_flag(self.db, self.user.id, self.today, "viewed", True))
+        self.assertEqual(self.day_rows(), sorted(set(before) | {self.today}))
 
     def test_today_summary_shape(self):
         response = self.client.get("/api/progress/today")

@@ -26,16 +26,6 @@ def local_today(zone: ZoneInfo, now: datetime.datetime | None = None) -> datetim
     return now.replace(tzinfo=datetime.timezone.utc).astimezone(zone).date()
 
 
-def parse_local_date(value, today: datetime.date) -> datetime.date:
-    try:
-        day = datetime.date.fromisoformat(value)
-    except (TypeError, ValueError):
-        raise CheckinError("date must be YYYY-MM-DD")
-    if day > today + datetime.timedelta(days=1) or day < today - datetime.timedelta(days=14):
-        raise CheckinError("date is out of range")
-    return day
-
-
 def activity_row(db: Session, user_id: int, day: datetime.date, now=None, create: bool = False):
     row = db.query(UserDailyActivity).filter(
         UserDailyActivity.user_id == user_id, UserDailyActivity.local_date == day).first()
@@ -49,7 +39,12 @@ def activity_row(db: Session, user_id: int, day: datetime.date, now=None, create
 
 
 def set_activity_flag(db: Session, user_id: int, day: datetime.date, key: str, value) -> bool:
-    """Record a fact about a day once; the first value wins. Returns True when it was new."""
+    """Record a fact about today once; the first value wins. Returns True when it was new.
+
+    Only the trainer's current local day can be written, so no past or future day row is ever
+    created here (check-ins are the one thing that creates day rows)."""
+    if day != local_today(user_zone(db, user_id)):
+        return False
     row = activity_row(db, user_id, day, create=True)
     data = dict(row.data or {})
     if data.get(key):
