@@ -74,6 +74,7 @@ const de = {
     waiting: 'Wartet auf eine Verbindung',
     failed: 'Die Kartendatenbank konnte nicht aktualisiert werden',
     storageFailed: 'Dieses Gerät kann die Kartendatenbank nicht speichern',
+    storageFull: 'Nicht genug Speicherplatz für die Kartendatenbank. Entferne eine Sprache oder schaffe Platz und versuche es erneut.',
     retry: 'Erneut versuchen',
     updated: 'Aktualisiert {date} · {cards} Karten · {size}',
     notDownloaded: 'Noch nicht geladen',

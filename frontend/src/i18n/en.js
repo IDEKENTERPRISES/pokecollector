@@ -329,6 +329,7 @@ const en = {
     waiting: 'Waiting for a connection to continue',
     failed: 'The card database could not be updated',
     storageFailed: 'This device cannot store the card database',
+    storageFull: 'Not enough space on this device to finish the card database. Remove a language or free up space, then retry.',
     retry: 'Try again',
     updated: 'Updated {date} · {cards} cards · {size}',
     notDownloaded: 'Not downloaded yet',

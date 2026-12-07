@@ -128,7 +128,7 @@ test('a server that turns the feature off hides the setting and removes the loca
 
   await context.unroute(url => url.pathname.startsWith('/api/'))
   await mockApi(context, requests)
-  await context.route('**/api/offline/carddb/manifest', route => route.fulfill({ status: 404, json: { detail: 'off' } }))
+  await context.route('**/api/offline/carddb/manifest', route => route.fulfill({ status: 404, json: { detail: 'Offline card database is turned off' } }))
   await page.reload()
   await expect(async () => {
     expect((await readStored(page))?.sets).toEqual([])
