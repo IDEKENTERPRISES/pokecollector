@@ -319,6 +319,45 @@ def run_challenge_close_job():
         db.close()
 
 
+# An overdue sync waits a few minutes after start so a redeploy does not sync while the app boots.
+FULL_SYNC_STARTUP_DELAY = datetime.timedelta(minutes=5)
+PRICE_SYNC_STARTUP_DELAY = datetime.timedelta(minutes=10)
+
+
+def last_successful_sync_time(db, sync_type: str):
+    """When the last successful sync of this type finished (naive UTC), or None if there is none."""
+    from models import SyncLog
+
+    row = (
+        db.query(SyncLog)
+        .filter(SyncLog.sync_type == sync_type, SyncLog.status == "success")
+        .order_by(SyncLog.id.desc())
+        .first()
+    )
+    if row is None:
+        return None
+    return row.finished_at or row.started_at
+
+
+def compute_next_sync_run(db, sync_type, interval, now_utc, startup_delay, run_now=False):
+    """Next run: last success + interval, or after a short startup delay when that is already past.
+
+    run_now starts at once (empty catalogue). No successful log at all counts as overdue.
+    """
+    if run_now:
+        return now_utc
+    soonest = now_utc + startup_delay
+    try:
+        last = last_successful_sync_time(db, sync_type)
+    except Exception:
+        logger.exception("Could not read the %s sync log; treating it as overdue", sync_type)
+        return soonest
+    if last is None:
+        return soonest
+    due = last.replace(tzinfo=datetime.timezone.utc) + interval
+    return max(due, soonest)
+
+
 def start_scheduler():
     """Start the background scheduler with separate full and small price sync jobs."""
     if not scheduler.running:
@@ -343,8 +382,24 @@ def start_scheduler():
         full_interval_days = _get_full_sync_interval_days()
         price_interval_minutes = _get_price_sync_interval_minutes()
 
+        # Next runs come from the last successful run in the sync log, so a restart or redeploy
+        # neither postpones a sync nor skips an overdue one.
+        full_delta = datetime.timedelta(days=full_interval_days)
+        price_delta = datetime.timedelta(minutes=price_interval_minutes)
+        with SessionLocal() as db:
+            full_next_run = compute_next_sync_run(
+                db, "full", full_delta, now_utc, FULL_SYNC_STARTUP_DELAY, run_now=needs_initial_sync
+            )
+            price_next_run = compute_next_sync_run(
+                db, "price", price_delta, now_utc, PRICE_SYNC_STARTUP_DELAY
+            )
+        logger.info(
+            "Next full sync at %s, next price sync at %s",
+            full_next_run.isoformat(timespec="seconds"),
+            price_next_run.isoformat(timespec="seconds"),
+        )
+
         # Job 1: Full sync (sets + cards + tracked prices)
-        full_next_run = now_utc if needs_initial_sync else now_utc + datetime.timedelta(days=full_interval_days)
         scheduler.add_job(
             run_full_sync,
             trigger=IntervalTrigger(days=full_interval_days),
@@ -361,7 +416,7 @@ def start_scheduler():
             id="price_sync_job",
             name="Pokemon TCG Price Sync",
             replace_existing=True,
-            next_run_time=now_utc + datetime.timedelta(minutes=price_interval_minutes),
+            next_run_time=price_next_run,
         )
 
         scheduler.add_job(
