@@ -57,10 +57,14 @@ def _require_public_profiles_enabled(db: Session) -> None:
 def update_profile(payload: ProfileUpdate, db: Session = Depends(get_db),
                    current_user: User = Depends(get_current_user)):
     # While the feature is off sharing can still be switched off, never on.
+    # Only a change from off to on counts: the Settings page sends every field, unchanged ones included.
     turning_on = bool(
-        payload.is_profile_public
-        or payload.public_show_values
-        or (payload.wishlist_visibility not in (None, "private"))
+        (payload.is_profile_public and not current_user.is_profile_public)
+        or (payload.public_show_values and not current_user.public_show_values)
+        or (
+            payload.wishlist_visibility not in (None, "private")
+            and (current_user.wishlist_visibility or "private") == "private"
+        )
     )
     if turning_on:
         _require_public_profiles_enabled(db)

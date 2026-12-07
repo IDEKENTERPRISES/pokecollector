@@ -402,6 +402,31 @@ class ProfileControlTests(unittest.TestCase):
         self.assertIsNone(u.public_handle)
         self.assertEqual(u.wishlist_visibility, "private")
 
+    def test_the_full_settings_payload_passes_while_the_feature_is_off_unless_it_turns_something_on(self):
+        db = self._db(enabled=False)
+        u = self._user(db, "Ash Ketchum")
+        u.is_profile_public = True
+        u.public_handle = "ash-ketchum"
+        u.public_show_values = True
+        u.wishlist_visibility = "trade_matches"
+        db.commit()
+        update_profile(
+            ProfileUpdate(is_profile_public=False, public_show_values=True, wishlist_visibility="trade_matches"),
+            db=db, current_user=u,
+        )
+        db.refresh(u)
+        self.assertFalse(u.is_profile_public)
+        self.assertTrue(u.public_show_values)
+        self.assertEqual(u.wishlist_visibility, "trade_matches")
+        u.public_show_values = False
+        db.commit()
+        with self.assertRaises(HTTPException) as ctx:
+            update_profile(
+                ProfileUpdate(is_profile_public=False, public_show_values=True, wishlist_visibility="trade_matches"),
+                db=db, current_user=u,
+            )
+        self.assertEqual(ctx.exception.status_code, 403)
+
     def test_publish_uses_trainer_name_handle(self):
         db = self._db()
         u = self._user(db, "Ash Ketchum")
