@@ -6,6 +6,7 @@ import unittest
 try:
     from fastapi import HTTPException, UploadFile
     from sqlalchemy import create_engine
+    from sqlalchemy.pool import StaticPool
     from sqlalchemy.orm import sessionmaker
 
     from api.binders import (
@@ -34,7 +35,11 @@ except ModuleNotFoundError:
 class BinderSlotsApiTests(unittest.TestCase):
     def setUp(self):
         register_binder_slot_listeners()
-        engine = create_engine("sqlite:///:memory:")
+        engine = create_engine(
+            "sqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,  # the CSV import runs in a worker thread
+        )
         Base.metadata.create_all(engine)
         self.db = sessionmaker(bind=engine)()
         self.user = User(username="ash", hashed_password="x", role="trainer", is_active=True)

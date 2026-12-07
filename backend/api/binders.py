@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
@@ -156,6 +157,26 @@ def _binder_counts(db: Session, binder: Binder) -> tuple[int, int]:
         func.coalesce(func.sum(func.coalesce(BinderCard.required_quantity, 1)), 0)
     ).scalar() or 0
     return int(total_count), int(unique_count)
+
+
+def _binder_counts_for(db: Session, user_id: int, binders: list[Binder]) -> dict[int, tuple[int, int]]:
+    """(total, unique) counts for several binders in one grouped query, same rules as _binder_counts."""
+    if not binders:
+        return {}
+    deck_ids = [b.id for b in binders if (b.binder_type or "collection") in DECK_TYPES]
+    query = db.query(
+        BinderCard.binder_id,
+        func.count(func.distinct(BinderCard.card_id)),
+        func.coalesce(func.sum(func.coalesce(BinderCard.required_quantity, 1)), 0),
+    ).join(Card, Card.id == BinderCard.card_id).filter(
+        BinderCard.binder_id.in_([b.id for b in binders]),
+        visible_any_card_filter(db, user_id, "all"),
+    )
+    if deck_ids:
+        # Plan rows only for decks; exact allocations do not count there.
+        query = query.filter(or_(BinderCard.binder_id.notin_(deck_ids), BinderCard.collection_item_id.is_(None)))
+    counts = {binder_id: (int(total or 0), int(unique or 0)) for binder_id, unique, total in query.group_by(BinderCard.binder_id).all()}
+    return {b.id: counts.get(b.id, (0, 0)) for b in binders}
 
 
 def _binder_response(binder: Binder, card_count: int = 0, unique_card_count: int = 0) -> BinderResponse:
@@ -678,11 +699,8 @@ def get_binders(
     binders = db.query(Binder).filter(
         Binder.user_id == current_user.id
     ).order_by(Binder.created_at.desc()).all()
-    result = []
-    for binder in binders:
-        total_count, unique_count = _binder_counts(db, binder)
-        result.append(_binder_response(binder, total_count, unique_count))
-    return result
+    counts = _binder_counts_for(db, current_user.id, binders)
+    return [_binder_response(binder, *counts[binder.id]) for binder in binders]
 
 
 @router.post("/", response_model=BinderResponse)
@@ -1136,6 +1154,25 @@ def get_binder_cards(
             if maximum < 1
         ]
 
+    legacy_items_by_card: dict[str, CollectionItem] = {}
+    if binder_type == "collection":
+        legacy_card_ids = {
+            bc.card_id for bc in binder_cards
+            if bc.card and not (
+                bc.collection_item_id
+                and bc.collection_item
+                and bc.collection_item.user_id == current_user.id
+            )
+        }
+        if legacy_card_ids:
+            # One query for every entry without an exact owned item (oldest row per card).
+            for legacy_item in db.query(CollectionItem).join(Card, Card.id == CollectionItem.card_id).filter(
+                CollectionItem.card_id.in_(legacy_card_ids),
+                CollectionItem.user_id == current_user.id,
+                visible_any_card_filter(db, current_user.id, "all"),
+            ).order_by(CollectionItem.id.asc()).all():
+                legacy_items_by_card.setdefault(legacy_item.card_id, legacy_item)
+
     cards = []
     owned_count = 0
     total_required_count = 0
@@ -1155,11 +1192,7 @@ def get_binder_cards(
             exact_col_item = bc.collection_item if bc.collection_item and bc.collection_item.user_id == current_user.id else None
         col_item = exact_col_item
         if not col_item and binder_type == "collection":
-            col_item = db.query(CollectionItem).join(Card, Card.id == CollectionItem.card_id).filter(
-                CollectionItem.card_id == bc.card_id,
-                CollectionItem.user_id == current_user.id,
-                visible_any_card_filter(db, current_user.id, "all"),
-            ).first()
+            col_item = legacy_items_by_card.get(bc.card_id)
         in_collection = (
             int(collection_quantities.get(bc.card_id, 0) or 0) > 0
             if binder_type in PLANNING_TYPES
@@ -2362,6 +2395,12 @@ async def import_binder_csv(
     db: Session = Depends(get_db),
 ):
     """Import binder entries from CSV, including exact physical metadata when available."""
+    # Only the upload is read on the event loop; the database work runs in a worker thread.
+    raw = await file.read(BINDER_CSV_MAX_BYTES + 1)
+    return await run_in_threadpool(_import_binder_csv_sync, binder_id, file.filename, raw, current_user, db)
+
+
+def _import_binder_csv_sync(binder_id: int, filename: str | None, raw: bytes, current_user: User, db: Session):
     binder = db.query(Binder).filter(
         Binder.id == binder_id,
         Binder.user_id == current_user.id,
@@ -2378,10 +2417,9 @@ async def import_binder_csv(
     binder = _relock_binder_for_write(
         db, binder_id, current_user.id, binder_type
     )
-    if not file.filename or not file.filename.lower().endswith(".csv"):
+    if not filename or not filename.lower().endswith(".csv"):
         raise HTTPException(status_code=422, detail="Please upload a .csv file")
 
-    raw = await file.read(BINDER_CSV_MAX_BYTES + 1)
     if len(raw) > BINDER_CSV_MAX_BYTES:
         raise HTTPException(status_code=413, detail="CSV file is too large")
     try:
