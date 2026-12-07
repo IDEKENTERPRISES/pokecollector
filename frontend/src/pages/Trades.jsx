@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { uuidv4 } from '../offline/uuid'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { Check, PenLine, Plus, Search, Trash2, Wallet } from 'lucide-react'
@@ -407,35 +408,45 @@ export default function Trades() {
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
+  // One key per Save attempt: a retry of the same draft reuses it, an edited draft gets a new one.
+  const createAttempt = useRef({ signature: null, key: null })
   const createMutation = useMutation({
-    mutationFn: () => createTrade({
-      partner_name: partnerName || null,
-      trade_date: tradeDate,
-      notes: notes || null,
-      outgoing_cash: parseMoneyInputValue(outgoingCash, exchangeRate, 0) || 0,
-      incoming_cash: parseMoneyInputValue(incomingCash, exchangeRate, 0) || 0,
-      outgoing: outgoing.map(item => ({
-        collection_item_id: item.collectionItem.id,
-        quantity: Number(item.quantity) || 1,
-        value_per_card: parseMoneyInputValue(item.value_per_card, exchangeRate, null),
-        notes: item.notes || null,
-      })),
-      incoming: incoming.map(item => {
-        const value = parseMoneyInputValue(item.value_per_card, exchangeRate, null)
-        return {
-          card_id: item.card.id,
+    mutationFn: () => {
+      const payload = {
+        partner_name: partnerName || null,
+        trade_date: tradeDate,
+        notes: notes || null,
+        outgoing_cash: parseMoneyInputValue(outgoingCash, exchangeRate, 0) || 0,
+        incoming_cash: parseMoneyInputValue(incomingCash, exchangeRate, 0) || 0,
+        outgoing: outgoing.map(item => ({
+          collection_item_id: item.collectionItem.id,
           quantity: Number(item.quantity) || 1,
-          condition: item.condition,
-          variant: item.variant,
-          printing_details: item.printing_details || [],
-          lang: item.lang || item.card.lang || 'en',
-          value_per_card: value,
-          purchase_price: value,
+          value_per_card: parseMoneyInputValue(item.value_per_card, exchangeRate, null),
           notes: item.notes || null,
-        }
-      }),
-    }, { price_field: priceField }),
+        })),
+        incoming: incoming.map(item => {
+          const value = parseMoneyInputValue(item.value_per_card, exchangeRate, null)
+          return {
+            card_id: item.card.id,
+            quantity: Number(item.quantity) || 1,
+            condition: item.condition,
+            variant: item.variant,
+            printing_details: item.printing_details || [],
+            lang: item.lang || item.card.lang || 'en',
+            value_per_card: value,
+            purchase_price: value,
+            notes: item.notes || null,
+          }
+        }),
+      }
+      const signature = JSON.stringify([payload, priceField])
+      if (createAttempt.current.signature !== signature) {
+        createAttempt.current = { signature, key: uuidv4() }
+      }
+      return createTrade(payload, { price_field: priceField }, createAttempt.current.key)
+    },
     onSuccess: () => {
+      createAttempt.current = { signature: null, key: null }
       toast.success(t('trades.saved'))
       resetDraft()
       queryClient.invalidateQueries({ queryKey: ['trades'] })
@@ -662,7 +673,7 @@ export default function Trades() {
               </div>
             )}
             <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-              <input value={partnerName} onChange={(event) => setPartnerName(event.target.value)} className="input" placeholder={t('trades.partnerName')} />
+              <input value={partnerName} maxLength={255} onChange={(event) => setPartnerName(event.target.value)} className="input" placeholder={t('trades.partnerName')} />
               <input type="date" value={tradeDate} onChange={(event) => setTradeDate(event.target.value)} className="input" />
               <button
                 onClick={() => editingTradeId !== null ? updateMutation.mutate() : createMutation.mutate()}
@@ -675,7 +686,7 @@ export default function Trades() {
                   : (editingTradeId !== null ? t('common.save') : t('trades.commitTrade'))}
               </button>
             </div>
-            <input value={notes} onChange={(event) => setNotes(event.target.value)} className="input" placeholder={t('common.notes')} />
+            <input value={notes} maxLength={2000} onChange={(event) => setNotes(event.target.value)} className="input" placeholder={t('common.notes')} />
           </div>
 
           {(outgoing.length > 0 || incoming.length > 0) && !isFinalizeVisible && (

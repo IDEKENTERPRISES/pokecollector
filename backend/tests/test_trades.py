@@ -1216,6 +1216,104 @@ class TradeApiTests(unittest.TestCase):
 POSTGRES_TEST_URL = os.getenv("TEST_POSTGRES_URL", "")
 
 
+@unittest.skipUnless(API_TEST_DEPS_AVAILABLE, "FastAPI/SQLAlchemy are not installed in this lightweight test environment")
+class TradeRequestLimitsAndRetryTests(unittest.TestCase):
+    KEY = "33333333-3333-4333-8333-333333333333"
+
+    def setUp(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from sqlalchemy.pool import StaticPool
+
+        from api.auth import get_current_user
+        from database import get_db
+
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        Base.metadata.create_all(engine)
+        self.engine = engine
+        self.db = sessionmaker(bind=engine)()
+        self.user = User(username="ash", hashed_password="x", role="trainer", is_active=True)
+        self.card = Card(
+            id="sv1-1_en", tcg_card_id="sv1-1", name="Sprigatito", set_id="sv1", number="1", lang="en",
+            price_trend=10, price_market=9, variants_normal=True,
+        )
+        self.incoming = Card(
+            id="sv1-2_en", tcg_card_id="sv1-2", name="Floragato", set_id="sv1", number="2", lang="en",
+            price_trend=14, price_market=13, variants_normal=True,
+        )
+        self.db.add_all([self.user, self.card, self.incoming])
+        self.db.commit()
+        app = FastAPI()
+        app.include_router(trades_api.router, prefix="/api/trades")
+
+        def override_db():
+            yield self.db
+
+        app.dependency_overrides[get_db] = override_db
+        app.dependency_overrides[get_current_user] = lambda: self.user
+        self.client = TestClient(app)
+
+    def tearDown(self):
+        self.client.close()
+        self.db.close()
+        self.engine.dispose()
+
+    def body(self, **extra):
+        body = {
+            "trade_date": "2026-10-28",
+            "incoming": [{"card_id": self.incoming.id, "quantity": 1, "condition": "NM", "variant": "Normal",
+                          "lang": "en", "value_per_card": 5}],
+        }
+        body.update(extra)
+        return body
+
+    def test_oversized_trade_requests_are_refused_with_422(self):
+        cards = [{"card_id": self.incoming.id}] * 101
+        for payload in (
+            self.body(incoming=cards),
+            self.body(outgoing=[{"collection_item_id": 1}] * 101),
+            self.body(notes="x" * 2001),
+            self.body(partner_name="x" * 256),
+        ):
+            self.assertEqual(self.client.post("/api/trades/", json=payload).status_code, 422)
+            self.assertEqual(self.client.put("/api/trades/1", json=payload).status_code, 422)
+        self.assertEqual(self.client.post("/api/trades/value", json={"incoming": [{"card_id": "a"}] * 101}).status_code, 422)
+        self.assertEqual(self.db.query(Trade).count(), 0)
+
+    def test_limits_leave_normal_requests_alone(self):
+        response = self.client.post(
+            "/api/trades/", json=self.body(notes="x" * 2000, partner_name="y" * 255))
+        self.assertEqual(response.status_code, 200, response.text)
+
+    def test_the_same_key_logs_one_trade_and_replays_the_response(self):
+        headers = {"Idempotency-Key": self.KEY}
+        first = self.client.post("/api/trades/", json=self.body(), headers=headers)
+        second = self.client.post("/api/trades/", json=self.body(), headers=headers)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.json(), first.json())
+        self.assertEqual(second.headers["Idempotent-Replayed"], "true")
+        self.assertEqual(self.db.query(Trade).count(), 1)
+        self.assertEqual(self.db.query(CollectionItem).filter_by(card_id=self.incoming.id).count(), 1)
+
+    def test_a_reused_key_with_a_different_trade_is_refused_and_no_key_still_works(self):
+        headers = {"Idempotency-Key": self.KEY}
+        self.client.post("/api/trades/", json=self.body(), headers=headers)
+        other = self.client.post("/api/trades/", json=self.body(notes="different"), headers=headers)
+        self.assertGreaterEqual(other.status_code, 400)
+        self.assertEqual(self.db.query(Trade).count(), 1)
+        self.assertEqual(self.client.post("/api/trades/", json=self.body()).status_code, 200)
+        self.assertEqual(self.db.query(Trade).count(), 2)
+
+    def test_a_failed_keyed_create_leaves_nothing_and_can_be_retried(self):
+        headers = {"Idempotency-Key": self.KEY}
+        bad = self.body(outgoing=[{"collection_item_id": 999, "quantity": 1}])
+        self.assertGreaterEqual(self.client.post("/api/trades/", json=bad, headers=headers).status_code, 400)
+        self.assertEqual(self.db.query(Trade).count(), 0)
+        self.assertEqual(self.client.post("/api/trades/", json=self.body(), headers=headers).status_code, 200)
+        self.assertEqual(self.db.query(Trade).count(), 1)
+
+
 @unittest.skipUnless(
     API_TEST_DEPS_AVAILABLE and POSTGRES_TEST_URL.startswith("postgresql"),
     "TEST_POSTGRES_URL is required for PostgreSQL trade-edit concurrency coverage",

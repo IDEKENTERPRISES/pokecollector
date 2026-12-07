@@ -2,7 +2,8 @@ import datetime
 import logging
 from typing import List
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
@@ -12,6 +13,7 @@ from database import get_db
 from models import Card, CollectionItem, ProductCard, ProductLedgerEntry, ProductPurchase, Trade, TradeItem, User
 from schemas import TradeCreate, TradeResponse, TradeUpdate, TradeValuationRequest
 from services import pokemon_api
+from services.idempotency import SCOPE_TRADE_CREATE, begin_idempotent, fingerprint_json, replay_response
 from services.card_values import effective_market_price, normalize_price_field
 from services.card_visibility import visible_any_card_filter
 from services.binder_allocations import (
@@ -680,9 +682,35 @@ def create_trade(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     price_field: str = Query(default="price_trend"),
+    request: Request = None,
 ):
-    db_trade = create_trade_for_user(db, current_user, trade, price_field)
-    return _trade_response(db_trade)
+    """Log a trade. An `Idempotency-Key` header makes a retried request (a lost response, a second
+    tap on Save) return the first result instead of logging the trade again."""
+    idem = begin_idempotent(
+        db, current_user, request.headers if request is not None else None,
+        scope=SCOPE_TRADE_CREATE,
+        fingerprint=fingerprint_json(SCOPE_TRADE_CREATE, {
+            "trade": trade.model_dump(mode="json"), "price_field": price_field,
+        }),
+    )
+    if idem.replay is not None:
+        return replay_response(idem.replay)
+    if not idem.active:  # unchanged behaviour without a key
+        db_trade = create_trade_for_user(db, current_user, trade, price_field)
+        return _trade_response(db_trade)
+    try:
+        db_trade = create_trade_for_user(db, current_user, trade, price_field, commit=False)
+        db.flush()
+        db_trade = db.query(Trade).options(
+            joinedload(Trade.items).joinedload(TradeItem.card).joinedload(Card.set_ref),
+        ).filter(Trade.id == db_trade.id).one()
+        body = jsonable_encoder(_trade_response(db_trade))
+        idem.record(db, 200, body)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return body
 
 
 def create_trade_for_user(
