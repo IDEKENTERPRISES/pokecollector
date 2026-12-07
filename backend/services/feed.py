@@ -51,6 +51,12 @@ REACTION_KINDS = ("cheer", "wow", "fire", "heart")
 VALUE_METRICS = {"total_value", "positive_pnl_flag"}
 
 COMMENT_MAX_LENGTH = 280
+COMMENTS_PER_MINUTE = 20  # per trainer, over all events
+COMMENTS_PER_EVENT = 50  # per trainer under one event
+
+
+class CommentLimitError(ValueError):
+    """The trainer is commenting too fast or too often under one event."""
 MAX_COMMENTS_SHOWN = 200
 
 DEFAULT_PAGE_SIZE = 20
@@ -178,10 +184,26 @@ def shareable_events(db: Session, viewer_id: int, include_own: bool = False):
     return query
 
 
-def _cursor_filter(db: Session, query, before: int | None):
+def make_cursor(event: UserEvent) -> str:
+    """Opaque page cursor: the event's time and id, the pair the feed is ordered by."""
+    return f"{event.occurred_at.isoformat()}~{event.id}"
+
+
+def parse_cursor(before) -> tuple[datetime.datetime | None, int]:
+    """(occurred_at, id) from a cursor. A plain id (older clients) has no time. Raises ValueError."""
+    text = str(before).strip()
+    if text.isdigit():
+        return None, int(text)
+    stamp, _, raw_id = text.rpartition("~")
+    return datetime.datetime.fromisoformat(stamp), int(raw_id)
+
+
+def _cursor_filter(db: Session, query, before):
     if before is None:
         return query
-    occurred_at = db.query(UserEvent.occurred_at).filter(UserEvent.id == before).scalar()
+    occurred_at, before = parse_cursor(before)
+    if occurred_at is None:
+        occurred_at = db.query(UserEvent.occurred_at).filter(UserEvent.id == before).scalar()
     if occurred_at is None:
         return query.filter(UserEvent.id < before)
     return query.filter(or_(
@@ -322,7 +344,7 @@ def serialize_events(db: Session, events: list[UserEvent], viewer_id: int, price
 
 
 def feed_page(
-    db: Session, viewer_id: int, before: int | None = None, limit: int = DEFAULT_PAGE_SIZE,
+    db: Session, viewer_id: int, before: int | str | None = None, limit: int = DEFAULT_PAGE_SIZE,
     price_field: str = "price_trend",
 ) -> dict:
     limit = max(1, min(int(limit), MAX_PAGE_SIZE))
@@ -332,7 +354,7 @@ def feed_page(
     rows = rows[:limit]
     return {
         "items": serialize_events(db, rows, viewer_id, price_field),
-        "next_before": rows[-1].id if more and rows else None,
+        "next_before": make_cursor(rows[-1]) if more and rows else None,
         "reaction_kinds": list(REACTION_KINDS),
     }
 
@@ -401,9 +423,26 @@ def list_comments(db: Session, event: UserEvent, viewer_id: int) -> list[dict]:
     return [serialize_comment(comment, author, viewer_id, event.user_id) for comment, author in rows]
 
 
+def check_comment_limits(db: Session, event_id: int, user_id: int, now: datetime.datetime | None = None) -> None:
+    """Counted in the database, so the limits hold across workers. Raises CommentLimitError."""
+    now = now or datetime.datetime.utcnow()
+    recent = db.query(func.count(EventComment.id)).filter(
+        EventComment.user_id == user_id, EventComment.created_at > now - datetime.timedelta(minutes=1)
+    ).scalar() or 0
+    if recent >= COMMENTS_PER_MINUTE:
+        raise CommentLimitError("You are commenting too fast. Wait a moment and try again")
+    here = db.query(func.count(EventComment.id)).filter(
+        EventComment.user_id == user_id, EventComment.event_id == event_id
+    ).scalar() or 0
+    if here >= COMMENTS_PER_EVENT:
+        raise CommentLimitError(f"You can leave at most {COMMENTS_PER_EVENT} comments under one event")
+
+
 def add_comment(db: Session, event: UserEvent, user_id: int, text: str) -> EventComment:
+    cleaned = clean_comment(text)
+    check_comment_limits(db, event.id, user_id)
     comment = EventComment(
-        event_id=event.id, user_id=user_id, text=clean_comment(text), created_at=datetime.datetime.utcnow()
+        event_id=event.id, user_id=user_id, text=cleaned, created_at=datetime.datetime.utcnow()
     )
     db.add(comment)
     db.flush()

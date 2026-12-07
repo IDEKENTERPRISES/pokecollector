@@ -381,6 +381,27 @@ class ProfileControlTests(unittest.TestCase):
         db.refresh(u)
         return u
 
+    def test_sharing_can_be_switched_off_but_not_on_while_the_feature_is_off(self):
+        db = self._db(enabled=False)
+        u = self._user(db, "Ash Ketchum")
+        for update in (
+            ProfileUpdate(is_profile_public=True),
+            ProfileUpdate(public_show_values=True),
+            ProfileUpdate(wishlist_visibility="public"),
+        ):
+            with self.assertRaises(HTTPException) as ctx:
+                update_profile(update, db=db, current_user=u)
+            self.assertEqual(ctx.exception.status_code, 403)
+        u.is_profile_public = True
+        u.public_handle = "ash-ketchum"
+        u.wishlist_visibility = "public"
+        db.commit()
+        update_profile(ProfileUpdate(is_profile_public=False, wishlist_visibility="private"), db=db, current_user=u)
+        db.refresh(u)
+        self.assertFalse(u.is_profile_public)
+        self.assertIsNone(u.public_handle)
+        self.assertEqual(u.wishlist_visibility, "private")
+
     def test_publish_uses_trainer_name_handle(self):
         db = self._db()
         u = self._user(db, "Ash Ketchum")

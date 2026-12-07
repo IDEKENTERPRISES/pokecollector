@@ -309,7 +309,7 @@ class PagingTests(FeedBase):
         newest_first = [e.id for e in reversed(made)]
         first = self.feed(limit=2)
         self.assertEqual([i["id"] for i in first["items"]], newest_first[:2])
-        self.assertEqual(first["next_before"], newest_first[1])
+        self.assertEqual(first["next_before"].rpartition("~")[2], str(newest_first[1]))
         second = self.feed(limit=2, before=first["next_before"])
         self.assertEqual([i["id"] for i in second["items"]], newest_first[2:4])
         third = self.feed(limit=2, before=second["next_before"])
@@ -338,6 +338,26 @@ class PagingTests(FeedBase):
         self.db.delete(made[1])
         self.db.commit()
         self.assertEqual(self.ids(before=gone_id), [made[0].id])
+
+    def test_paging_over_a_deleted_cursor_event_skips_and_repeats_nothing(self):
+        # Newest first by time, but ids out of time order, so an id-only fallback would go wrong.
+        made = [self.set_event(self.other, minutes=m) for m in (5, 1, 4, 2, 3, 0)]
+        by_time = [e.id for e in sorted(made, key=lambda e: e.occurred_at, reverse=True)]
+        first = self.feed(limit=2)
+        self.assertEqual([i["id"] for i in first["items"]], by_time[:2])
+        cursor = first["next_before"]
+        gone = next(e for e in made if e.id == by_time[1])
+        self.db.delete(gone)
+        self.db.commit()
+        self.assertEqual(self.ids(before=cursor, limit=10), by_time[2:])
+
+    def test_the_old_plain_id_cursor_is_still_accepted(self):
+        made = [self.set_event(self.other, minutes=i) for i in range(4)]
+        newest_first = [e.id for e in reversed(made)]
+        self.assertEqual(self.ids(before=newest_first[1]), newest_first[2:])
+
+    def test_a_malformed_cursor_is_refused(self):
+        self.assertEqual(self.client.get("/api/feed", params={"before": "nonsense"}).status_code, 422)
 
     def test_limit_is_bounded(self):
         self.assertEqual(self.client.get("/api/feed", params={"limit": 0}).status_code, 422)
@@ -537,9 +557,37 @@ class CommentTests(FeedBase):
         self.assertEqual(self.comment(event, "x" * 281).status_code, 422)
         self.assertEqual(self.comment(event, "   ").status_code, 422)
         self.assertEqual(self.comment(event, "").status_code, 422)
-        # Trimming happens before the length check.
-        self.assertEqual(self.comment(event, "  " + "y" * 280 + "  ").status_code, 201)
+        # The schema refuses text over 280 characters before it is trimmed.
+        self.assertEqual(self.comment(event, "  " + "y" * 280 + "  ").status_code, 422)
+        self.assertEqual(self.comment(event, " " + "y" * 270 + " ").status_code, 201)
         self.assertEqual(self.db.query(EventComment).count(), 2)
+
+    def test_a_trainer_is_limited_per_minute_and_per_event(self):
+        event = self.set_event(self.other)
+        for i in range(feed_service.COMMENTS_PER_EVENT):
+            self.db.add(EventComment(
+                event_id=event.id, user_id=self.user.id, text=f"c{i}",
+                created_at=NOW - datetime.timedelta(hours=1),
+            ))
+        self.db.commit()
+        refused = self.comment(event, "one more")
+        self.assertEqual(refused.status_code, 429)
+        self.assertIn("at most", refused.json()["detail"])
+        # Another event is still open to them until the per-minute limit is reached.
+        other_event = self.set_event(self.other, minutes=1)
+        for i in range(feed_service.COMMENTS_PER_MINUTE):
+            self.db.add(EventComment(
+                event_id=other_event.id, user_id=self.user.id, text=f"m{i}", created_at=datetime.datetime.utcnow(),
+            ))
+        self.db.commit()
+        third = self.set_event(self.other, minutes=2)
+        fast = self.comment(third, "too fast")
+        self.assertEqual(fast.status_code, 429)
+        self.assertIn("too fast", fast.json()["detail"])
+        # Other trainers are not affected.
+        self.db.query(EventComment).filter_by(user_id=self.user.id).delete()
+        self.db.commit()
+        self.assertEqual(self.comment(third, "fine").status_code, 201)
 
     def test_the_owner_of_a_shared_event_sees_and_answers_comments_under_it(self):
         mine = self.set_event(self.user)
