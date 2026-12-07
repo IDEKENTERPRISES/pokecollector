@@ -4,6 +4,7 @@ An amount must be finite, zero or more, and at most ``MAX_MONEY``. A NaN or
 Infinity cannot be sent back as JSON, so one stored value would break every
 response that includes it or a total built from it.
 """
+import logging
 import math
 
 # Far above any real card or sealed product, far below where totals overflow.
@@ -29,6 +30,14 @@ def finite_or_zero(value) -> float:
     """For stored totals and profit/loss, which may be large or negative."""
     number = float(value or 0)
     return number if math.isfinite(number) else 0.0
+
+
+def log_money_cleanup(statement: str, rowcount) -> None:
+    """Say how many stored amounts a clean-up statement changed (nothing is logged for 0 rows)."""
+    if rowcount and rowcount > 0:
+        logging.getLogger(__name__).warning(
+            "Stored amount clean-up changed %s row(s): %s", rowcount, " ".join(statement.split())
+        )
 
 
 def money_cleanup_statements() -> list[str]:

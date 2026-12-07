@@ -14,7 +14,7 @@ try:
     from models import (
         Card, CollectionItem, ProductPurchase, ScanJob, ScanJobItem, Trade, User, WishlistItem,
     )
-    from services.money import MAX_MONEY, is_valid_money, stored_money
+    from services.money import MAX_MONEY, is_valid_money, log_money_cleanup, money_cleanup_statements, stored_money
 
     DEPS_AVAILABLE = True
 except ModuleNotFoundError:
@@ -37,6 +37,21 @@ class MoneyHelperTests(unittest.TestCase):
 
 
 @unittest.skipUnless(DEPS_AVAILABLE, "API dependencies are not installed")
+class MoneyCleanupLogTests(unittest.TestCase):
+    def test_changed_rows_are_logged_as_a_warning(self):
+        statement = money_cleanup_statements()[0]
+        with self.assertLogs("services.money", level="WARNING") as logs:
+            log_money_cleanup(statement, 3)
+        self.assertIn("3 row(s)", logs.output[0])
+        self.assertIn("UPDATE collection", logs.output[0])
+
+    def test_nothing_is_logged_when_no_row_changed(self):
+        with self.assertNoLogs("services.money", level="WARNING"):
+            log_money_cleanup("UPDATE collection SET purchase_price = NULL", 0)
+            log_money_cleanup("UPDATE collection SET purchase_price = NULL", None)
+
+
+@unittest.skipUnless(DEPS_AVAILABLE, "FastAPI is not installed")
 class MoneyApiTests(unittest.TestCase):
     def setUp(self):
         self.engine = create_engine(

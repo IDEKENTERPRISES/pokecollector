@@ -4,6 +4,7 @@
 request may clear it. What a trainer has dismissed is stored in that trainer's own settings.
 A set detected before an account existed is not new to that account.
 """
+import datetime
 import json
 
 from sqlalchemy import and_, or_
@@ -12,6 +13,7 @@ from sqlalchemy.orm import Session
 from models import Set, User, UserSetting
 
 SEEN_SETS_KEY = "seen_new_sets"
+NEW_SET_WINDOW_DAYS = 60  # a set stays "new" this long after it was detected
 
 
 def _setting_row(db: Session, user_id: int):
@@ -58,3 +60,24 @@ def mark_new_sets_seen(db: Session, user: User, set_ids: list[str] | None = None
         row.value = value
     else:
         db.add(UserSetting(user_id=user.id, key=SEEN_SETS_KEY, value=value))
+
+
+def expire_new_sets(db: Session, now: datetime.datetime | None = None) -> int:
+    """Stop flagging sets detected more than NEW_SET_WINDOW_DAYS ago, and drop their ids from every
+    trainer's seen list so neither grows without bound. Returns the number of sets expired. Does not commit."""
+    cutoff = (now or datetime.datetime.utcnow()) - datetime.timedelta(days=NEW_SET_WINDOW_DAYS)
+    expired = db.query(Set).filter(Set.is_new == True, Set.new_detected_at < cutoff).update(  # noqa: E712
+        {Set.is_new: False}, synchronize_session=False
+    )
+    flagged = {set_id for (set_id,) in db.query(Set.id).filter(Set.is_new == True).all()}  # noqa: E712
+    for row in db.query(UserSetting).filter(UserSetting.key == SEEN_SETS_KEY).all():
+        try:
+            values = json.loads(row.value)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(values, list):
+            continue
+        kept = sorted({str(v) for v in values} & flagged)
+        if kept != values:
+            row.value = json.dumps(kept)
+    return expired

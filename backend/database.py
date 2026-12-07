@@ -4,7 +4,7 @@ import os
 from sqlalchemy import create_engine, text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
-from services.money import money_cleanup_statements
+from services.money import log_money_cleanup, money_cleanup_statements
 from services.tcgdex_languages import (
     SUPPORTED_TCGDEX_LANGUAGES,
     has_lang_suffix,
@@ -765,6 +765,7 @@ def _run_migrations(conn):
         """CREATE UNIQUE INDEX IF NOT EXISTS uq_notification_queue_once
            ON notification_queue (user_id, category, subject_key)
            WHERE category NOT IN ('wishlist_alerts', 'wishlist_dips', 'big_movers')""",
+        "ALTER TABLE user_goals ADD COLUMN IF NOT EXISTS last_total INTEGER",
         # Amounts stored before they were validated (also covers restored backups).
         *money_cleanup_statements(),
         # "New" sets are dismissed per trainer; the detection time keeps them from being new
@@ -774,10 +775,13 @@ def _run_migrations(conn):
         # Placeholder rows once created from the free-text set label of a manual card.
         "DELETE FROM sets WHERE id = tcg_set_id AND name = id AND COALESCE(total, 0) = 0",
     ]
+    money_statements = set(money_cleanup_statements())
     for stmt in migrations:
         try:
-            conn.execute(text(stmt))
+            result = conn.execute(text(stmt))
             conn.commit()
+            if stmt in money_statements:
+                log_money_cleanup(stmt, result.rowcount)
         except Exception:
             conn.rollback()
 

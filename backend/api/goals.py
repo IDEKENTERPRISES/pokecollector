@@ -110,6 +110,7 @@ def create_goal(body: GoalCreate, current_user: User = Depends(get_current_user)
     progress = goal_service.progress_for(ctx, goal)
     # The current thresholds are recorded now, so the evaluator never pushes for what already exists.
     goal.milestones = goal_service.thresholds_reached(progress["percent"])
+    goal.last_total = progress["total"]
     if 100 in goal.milestones:
         goal.completed_at = now
     db.commit()

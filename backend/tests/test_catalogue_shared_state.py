@@ -1,4 +1,5 @@
 import datetime
+import json
 import unittest
 
 try:
@@ -10,9 +11,9 @@ try:
     from api.settings import _get_user_settings
     from api.sets import MarkSetsSeenRequest, get_new_sets, get_set, get_sets, mark_sets_seen
     from database import Base
-    from models import Card, Set, User
+    from models import Card, Set, User, UserSetting
     from schemas import CardCustomCreate, CardCustomImageUpdate
-    from services.new_sets import unseen_new_set_ids
+    from services.new_sets import expire_new_sets, unseen_new_set_ids
 
     DEPS_AVAILABLE = True
 except ModuleNotFoundError:
@@ -45,6 +46,24 @@ class CatalogueSharedStateTests(unittest.TestCase):
 
     def flags(self, user):
         return {s.id: s.is_new for s in get_sets(db=self.db, current_user=user, refresh=False, lang="en")}
+
+    def test_old_new_sets_expire_and_seen_lists_are_pruned(self):
+        old = self.db.get(Set, "sv1_en")
+        old.new_detected_at = datetime.datetime(2026, 1, 1)
+        self.db.add(UserSetting(user_id=self.ash.id, key="seen_new_sets", value=json.dumps(["sv1_en", "sv2_en"])))
+        self.db.commit()
+        now = datetime.datetime(2026, 3, 15)  # sv1 is 73 days old, sv2 33
+        self.db.get(Set, "sv2_en").new_detected_at = datetime.datetime(2026, 2, 10)
+        self.db.commit()
+        self.assertEqual(expire_new_sets(self.db, now=now), 1)
+        self.db.commit()
+        self.assertFalse(self.db.get(Set, "sv1_en").is_new)
+        self.assertTrue(self.db.get(Set, "sv2_en").is_new)
+        row = self.db.query(UserSetting).filter_by(user_id=self.ash.id, key="seen_new_sets").one()
+        self.assertEqual(json.loads(row.value), ["sv2_en"])
+        # Inside the window nothing changes for trainers.
+        self.assertEqual(expire_new_sets(self.db, now=now), 0)
+        self.assertEqual(self.flags(self.misty), {"sv1_en": False, "sv2_en": True})
 
     def test_dismissing_new_sets_only_affects_the_caller(self):
         mark_sets_seen(MarkSetsSeenRequest(set_ids=["sv1_en"]), db=self.db, current_user=self.ash)

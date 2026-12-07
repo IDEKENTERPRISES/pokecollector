@@ -1025,6 +1025,8 @@ class UserGoal(Base):
     completed_at = Column(DateTime, nullable=True)
     # Milestone thresholds (50/75/90/100) already recorded; NULL until the first evaluation backfills them silently.
     milestones = Column(JSON, nullable=True)
+    # Size of the goal at the last evaluation, to tell a goal that grew from cards the trainer removed.
+    last_total = Column(Integer, nullable=True)
 
 
 class UserDailyActivity(Base):
