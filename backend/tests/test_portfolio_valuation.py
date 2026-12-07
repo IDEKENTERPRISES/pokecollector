@@ -548,5 +548,18 @@ class PortfolioValuationTests(unittest.TestCase):
         self.assertEqual([b.date for b in buckets], [datetime.datetime(2027, 1, 3), datetime.datetime(2027, 1, 4)])
 
 
+    def test_unique_cards_counts_cards_not_collection_rows(self):
+        self.add_item(quantity=2)
+        self.db.add(CollectionItem(
+            card_id=self.card.id, user_id=self.user.id, quantity=3, condition="LP", variant="Normal",
+            lang="en", purchase_price=1,
+        ))
+        self.db.commit()
+        valuation = calculate_portfolio_valuation(self.db, self.user.id, include_custom=False)
+        self.assertEqual((valuation.unique_cards, valuation.total_cards), (1, 5))
+        stats = _load_user_stats(self.db, price_field="price_trend")[self.user.id]
+        self.assertEqual((stats["unique_cards"], stats["total_cards"]), (1, 5))
+
+
 if __name__ == "__main__":
     unittest.main()

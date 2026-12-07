@@ -289,7 +289,7 @@ def calculate_portfolio_valuation(
         realized_pnl=round(realized_pnl, 2),
         total_pnl=round(total_pnl, 2),
         total_cards=total_cards,
-        unique_cards=len(items),
+        unique_cards=len({item.card_id for item in items}),
         product_value_fallback_count=product_value_fallback_count,
         products_needing_review_count=products_needing_review_count,
         products_sold_cost=round(products_sold_cost, 2),
