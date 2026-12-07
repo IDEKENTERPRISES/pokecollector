@@ -14,6 +14,9 @@ import csv
 import datetime
 from xml.sax.saxutils import escape
 
+# Far above any real EUR rate (JPY is ~160); infinity and NaN are refused as well.
+MAX_EXCHANGE_RATE = 1_000_000
+
 router = APIRouter()
 
 
@@ -41,7 +44,7 @@ def _format_money(amount: float | None, symbol: str) -> str:
 def export_csv(
     price_field: str = Query(default="price_trend", description="Price field to use for value calculation"),
     currency: str = Query(default="EUR", description="Display currency"),
-    exchange_rate: float = Query(default=1.0, gt=0, description="EUR to selected currency rate"),
+    exchange_rate: float = Query(default=1.0, gt=0, le=MAX_EXCHANGE_RATE, allow_inf_nan=False, description="EUR to selected currency rate"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -89,8 +92,8 @@ def export_csv(
             item.variant,
             item.lang,
             format_printing_details_csv(item.printing_detail_tags),
-            display_purchase_price or "",
-            display_current_price or "",
+            "" if display_purchase_price is None else display_purchase_price,
+            "" if display_current_price is None else display_current_price,
             total_value,
             item.added_at.strftime("%Y-%m-%d") if item.added_at else "",
         ]))
@@ -109,7 +112,7 @@ def export_csv(
 def export_pdf(
     price_field: str = Query(default="price_trend", description="Price field to use for value calculation"),
     currency: str = Query(default="EUR", description="Display currency"),
-    exchange_rate: float = Query(default=1.0, gt=0, description="EUR to selected currency rate"),
+    exchange_rate: float = Query(default=1.0, gt=0, le=MAX_EXCHANGE_RATE, allow_inf_nan=False, description="EUR to selected currency rate"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -191,8 +194,8 @@ def export_pdf(
                     escape(format_printing_details_csv(item.printing_detail_tags) or "-"),
                     detail_style,
                 ),
-                _format_money(purchase_price, symbol) if purchase_price else "-",
-                _format_money(current_price, symbol) if current_price else "-",
+                _format_money(purchase_price, symbol) if purchase_price is not None else "-",
+                _format_money(current_price, symbol) if current_price is not None else "-",
                 _format_money(val, symbol),
             ])
 
