@@ -9,6 +9,7 @@ from api.auth import get_current_user
 from database import get_db
 from models import Binder, BinderCard, Card, Set, PriceHistory, CustomCardMatch, CollectionCardPhoto, CollectionItem, WishlistItem, User, ImageCache, ProductCard, ProductLedgerEntry, TradeItem
 from schemas import CardBase, CardWithSet, PriceHistoryResponse, CardCustomCreate, CustomCardUpdate, CardCustomImageUpdate
+from services.binder_allocations import lock_user_card_allocations
 from services.binder_slots import delete_slots_for_entries
 from services import pokemon_api
 from services.card_fallbacks import (
@@ -461,6 +462,7 @@ def delete_custom_card(
     current_user: User = Depends(get_current_user),
 ):
     """Delete a custom card and all related records."""
+    lock_user_card_allocations(db, current_user.id)
     card = db.query(Card).filter(Card.id == card_id).first()
     if not card:
         raise HTTPException(status_code=404, detail="Card not found")
@@ -523,11 +525,33 @@ def delete_custom_card(
             detail="Cannot delete a custom card while it is actively linked to a product. Unlink or trade/sell the linked copy first.",
         )
 
+    allocated_lists = db.query(Binder.name, Binder.binder_type).join(
+        BinderCard, BinderCard.binder_id == Binder.id
+    ).filter(
+        Binder.user_id == current_user.id,
+        or_(Binder.binder_type.in_(("collection", "physical_deck")), Binder.binder_type.is_(None)),
+        BinderCard.collection_item_id.in_(
+            db.query(CollectionItem.id).filter(
+                CollectionItem.card_id == card_id,
+                CollectionItem.user_id == current_user.id,
+            )
+        ),
+    ).distinct().order_by(Binder.name.asc()).all()
+    if allocated_lists:
+        names = ", ".join(
+            f"{name} (Real Deck)" if kind == "physical_deck" else str(name) for name, kind in allocated_lists
+        )
+        raise HTTPException(
+            status_code=409,
+            detail=f"This custom card has copies allocated to Card Lists: {names}. Release them first.",
+        )
+
     try:
-        db.query(CollectionItem).filter(CollectionItem.card_id == card_id).delete(synchronize_session=False)
-        db.query(WishlistItem).filter(WishlistItem.card_id == card_id).delete(synchronize_session=False)
+        # Binder entries and slots first: they reference the collection rows deleted below.
         delete_slots_for_entries(db, db.query(BinderCard).filter(BinderCard.card_id == card_id))
         db.query(BinderCard).filter(BinderCard.card_id == card_id).delete(synchronize_session=False)
+        db.query(CollectionItem).filter(CollectionItem.card_id == card_id).delete(synchronize_session=False)
+        db.query(WishlistItem).filter(WishlistItem.card_id == card_id).delete(synchronize_session=False)
         db.query(PriceHistory).filter(PriceHistory.card_id == card_id).delete(synchronize_session=False)
         db.query(CustomCardMatch).filter(CustomCardMatch.custom_card_id == card_id).delete(synchronize_session=False)
         db.query(ImageCache).filter(
@@ -983,9 +1007,9 @@ def migrate_custom_card(
             CollectionItem.card_id == composite_api_card_id,
             CollectionItem.lang == custom_lang,
         ).all()
-        existing_by_variant = {item.variant: item for item in existing_items}
+        existing_by_variant = {(item.user_id, item.variant): item for item in existing_items}
         for item in custom_items:
-            existing_item = existing_by_variant.get(item.variant)
+            existing_item = existing_by_variant.get((item.user_id, item.variant))
             if existing_item:
                 existing_item.quantity = (existing_item.quantity or 0) + (item.quantity or 0)
                 if existing_item.purchase_price is None:
