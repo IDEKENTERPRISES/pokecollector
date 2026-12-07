@@ -341,6 +341,11 @@ def public_wishlist_facets(db, user: User) -> dict:
     }
 
 
+def _without_custom_cards(rows) -> list[BinderCard]:
+    """Custom cards are private to their owner, so public binders leave them out (counts included)."""
+    return [row for row in rows if not (row.card and row.card.is_custom)]
+
+
 def _binder_cards(db, binder: Binder) -> list[BinderCard]:
     # Present cards in natural collector order: by set, then card number
     # (1, 2, 10 — not 1, 10, 2), then variant so same-number prints stay grouped.
@@ -356,7 +361,7 @@ def _binder_cards(db, binder: Binder) -> list[BinderCard]:
         .filter(BinderCard.binder_id == binder.id)
         .all()
     )
-    return sorted(cards, key=_card_sort_key)
+    return sorted(_without_custom_cards(cards), key=_card_sort_key)
 
 
 def _binder_cards_for_binders(db, binders: list[Binder]) -> dict[int, list[BinderCard]]:
@@ -373,7 +378,7 @@ def _binder_cards_for_binders(db, binders: list[Binder]) -> dict[int, list[Binde
         .all()
     )
     grouped = {binder_id: [] for binder_id in binder_ids}
-    for row in rows:
+    for row in _without_custom_cards(rows):
         grouped[row.binder_id].append(row)
     for binder_id in grouped:
         grouped[binder_id].sort(key=_card_sort_key)

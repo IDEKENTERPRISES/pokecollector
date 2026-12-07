@@ -163,7 +163,7 @@ class SerializationTests(unittest.TestCase):
             "/api/images/card/custom%20card%231/small",
         )
 
-    def test_public_binder_marks_manual_cards(self):
+    def test_public_binder_leaves_out_private_custom_cards(self):
         db = self._db()
         user, binder = self._seed(db, show_values=False)
         card = db.query(Card).filter(Card.id == "sv1-1_en").one()
@@ -171,9 +171,10 @@ class SerializationTests(unittest.TestCase):
         card.custom_owner_id = user.id
         db.commit()
 
-        public_card = pp.serialize_binder_detail(db, binder, show_values=False)["cards"][0]
+        detail = pp.serialize_binder_detail(db, binder, show_values=False)
 
-        self.assertTrue(public_card["is_custom"])
+        self.assertEqual(detail["cards"], [])
+        self.assertEqual((detail["card_count"], detail["unique_card_count"]), (0, 0))
 
     def test_binder_detail_shows_values_when_on(self):
         db = self._db()

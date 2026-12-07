@@ -96,6 +96,23 @@ class PublicWishlistDeckTests(unittest.TestCase):
         self.assertEqual(result["cards"][0]["name"], "Sprigatito")
         self.assertEqual(result["cards"][0]["market_value"], 5)
 
+    def test_public_binder_leaves_out_custom_cards_and_counts_match(self):
+        binder = Binder(user_id=self.owner.id, name="Showcase", binder_type="collection", is_public=True)
+        self.db.add(binder)
+        self.db.commit()
+        self.db.add_all([
+            BinderCard(binder_id=binder.id, card_id="sv1-1_en", required_quantity=2),
+            BinderCard(binder_id=binder.id, card_id="custom-1", required_quantity=5),
+        ])
+        self.db.commit()
+        detail = pp.serialize_binder_detail(self.db, binder, show_values=True)
+        self.assertEqual([c["id"] for c in detail["cards"]], ["sv1-1_en"])
+        self.assertEqual((detail["card_count"], detail["unique_card_count"]), (2, 1))
+        self.assertEqual(detail["total_value"], 10.0)
+        profile = pp.serialize_profile(self.db, self.owner)
+        summary = profile["binders"][0]
+        self.assertEqual((summary["card_count"], summary["unique_card_count"]), (2, 1))
+
     def test_private_and_trade_match_modes_hide_complete_wishlist(self):
         for visibility in ("private", "trade_matches"):
             self.owner.wishlist_visibility = visibility
