@@ -461,6 +461,16 @@ def fail_claim(
             item.error = None
         elif transient:
             item.transient_failures += 1
+            if (
+                retry_reason == MATCHER_UNAVAILABLE_REASON
+                and item.transient_failures >= MAX_MATCHER_UNAVAILABLE_FAILURES
+            ):
+                # Still failing after the backoff ladder: stop, with a message that does not blame the index.
+                item.status = "failed"
+                item.next_attempt_at = None
+                item.retry_reason = None
+                item.updated_at = now
+                continue
             item.status = "retrying"
             delay = (
                 max(0.0, float(retry_after_seconds))
@@ -706,15 +716,25 @@ def _fit_image_for_provider(provider, image_bytes: bytes, content_type: str):
     return downscale_for_recognition(image_bytes, content_type)
 
 
+MATCHER_UNAVAILABLE_REASON = "matcher_unavailable"
+MATCHER_UNAVAILABLE_MESSAGE = "The scanner is temporarily unavailable. Try again in a moment."
+# Backoff steps 30 s, 2 min, 10 min, 30 min: a matcher that is still failing after that is not a blip.
+MAX_MATCHER_UNAVAILABLE_FAILURES = 4
+# Index problems that need someone to build or restore the index; the rest are one-off load failures.
+PERMANENT_INDEX_REASONS = {"index_not_built", "model_missing"}
+
 MATCHER_ONLY_TIMEOUT_SECONDS = 25.0  # nothing to fall back to, so the matcher gets longer than "picture first" does
 
 
 def matcher_only_failure(db: Session, user_id: int | None, reason: str | None) -> Exception:
     """The scan error for a matcher run that produced nothing (never a fallback to a provider)."""
-    if reason in matcher_only.INDEX_REASONS:
+    if reason in PERMANENT_INDEX_REASONS:
         user = db.get(User, user_id) if user_id is not None else None
         is_admin = user is not None and getattr(user, "role", None) == "admin"
         return PermanentScanError(matcher_only.INDEX_NOT_READY_ADMIN if is_admin else matcher_only.INDEX_NOT_READY)
+    if reason in matcher_only.INDEX_REASONS:
+        # model_error / ocr_missing: a failed (re)load, for example while the shared GPU is busy.
+        return TransientScanError(MATCHER_UNAVAILABLE_MESSAGE, retry_reason=MATCHER_UNAVAILABLE_REASON)
     return TransientScanError("The picture matcher took too long or failed. Try again in a moment.")
 
 

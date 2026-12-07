@@ -836,6 +836,27 @@ class ScanQueueTests(unittest.TestCase):
 
         self.assertEqual(claim.recognition_cache_item_ids, ())
 
+    def test_matcher_unavailable_retries_then_fails_with_a_neutral_message(self):
+        self._job(self.users[0])
+        for attempt in range(1, scan_queue.MAX_MATCHER_UNAVAILABLE_FAILURES + 1):
+            claim = claim_next_scan_item(self.db)
+            if claim is None:
+                item = self.db.query(ScanJobItem).one()
+                item.next_attempt_at = None
+                self.db.commit()
+                claim = claim_next_scan_item(self.db)
+            fail_claim(
+                self.db, claim, scan_queue.MATCHER_UNAVAILABLE_MESSAGE,
+                transient=True, retry_reason=scan_queue.MATCHER_UNAVAILABLE_REASON,
+            )
+            item = self.db.query(ScanJobItem).one()
+            if attempt < scan_queue.MAX_MATCHER_UNAVAILABLE_FAILURES:
+                self.assertEqual(item.status, "retrying")
+        self.assertEqual(item.status, "failed")
+        self.assertIsNone(item.next_attempt_at)
+        self.assertIn("temporarily unavailable", item.error)
+        self.assertNotIn("index", item.error)
+
     def test_provider_retry_delay_and_reason_are_persisted(self):
         self._job(self.users[0])
         claim = claim_next_scan_item(self.db)

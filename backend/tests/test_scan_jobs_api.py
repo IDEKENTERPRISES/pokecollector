@@ -324,6 +324,16 @@ class ScanJobsApiTests(unittest.TestCase):
             manual=True, had_matches=True, lang="en",
         )
 
+    def test_side_effect_failures_after_the_commit_do_not_fail_the_request(self):
+        created, item, payload = self._manual_item(matches=None, status="failed")
+        with patch("services.scan_trace.record_ground_truth", side_effect=RuntimeError("boom")),                 patch("services.scan_trace.record_manual_trace", side_effect=RuntimeError("boom")),                 patch("api.scan_jobs.delete_scan_image", side_effect=OSError("boom")):
+            response = self.client.post(
+                f"/api/cards/recognize/jobs/{created['id']}/items/{item.id}/resolve-and-add", json=payload,
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json()["item"]["resolved"])
+        self.assertEqual(self.db.query(CollectionItem).one().card_id, "other-9_en")
+
     def test_manual_search_on_a_scan_with_no_result_records_a_trace_with_the_photo(self):
         created, item, payload = self._manual_item(matches=None, status="failed")
         with patch("services.scan_trace.record_ground_truth", return_value=0) as label, \

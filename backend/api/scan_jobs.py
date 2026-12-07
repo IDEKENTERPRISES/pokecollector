@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import logging
 from typing import List
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile
@@ -43,6 +44,8 @@ from services.scan_storage import (
     delete_job_directory,
     resolve_scan_path,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -510,18 +513,34 @@ def resolve_and_add_scan_job_item(
     item.updated_at = datetime.datetime.utcnow()
     picture_first.record_confirmation(item, confirmed_card_id)
     db.commit()
-    labelled = record_ground_truth(
-        current_user.id, job_id, item_id, confirmed_card_id,
-        manual=manual_search, had_matches=had_matches, lang=collection_data.lang,
-    )
-    if manual_search and not labelled and not had_matches:
-        record_manual_trace(
-            db, current_user.id, job_id, item_id, confirmed_card_id,
-            image_bytes=photo_bytes, lang=collection_data.lang,
+    # The card is added and the scan resolved: from here a failing side effect
+    # is logged, never raised, so the caller still gets the committed result
+    # (a retry would only meet a 409).
+    labelled = False
+    try:
+        labelled = record_ground_truth(
+            current_user.id, job_id, item_id, confirmed_card_id,
+            manual=manual_search, had_matches=had_matches, lang=collection_data.lang,
         )
-    db.refresh(item)
-    db.refresh(collection_item)
-    delete_scan_image(relative_path)
+    except Exception:
+        logger.exception("Recording the scan confirmation failed for item %s", item_id)
+    if manual_search and not labelled and not had_matches:
+        try:
+            record_manual_trace(
+                db, current_user.id, job_id, item_id, confirmed_card_id,
+                image_bytes=photo_bytes, lang=collection_data.lang,
+            )
+        except Exception:
+            logger.exception("Recording the manual scan trace failed for item %s", item_id)
+    for row in (item, collection_item):
+        try:
+            db.refresh(row)
+        except Exception:
+            logger.exception("Refreshing after resolving scan item %s failed", item_id)
+    try:
+        delete_scan_image(relative_path)
+    except Exception:
+        logger.exception("Deleting the review photo failed for item %s", item_id)
     return {
         "item": _item_payload(item),
         "collection_item": _annotate_collection_item(db, current_user, collection_item),
