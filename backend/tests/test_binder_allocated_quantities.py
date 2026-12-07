@@ -6,6 +6,7 @@ from unittest.mock import patch
 try:
     from fastapi import HTTPException, UploadFile
     from sqlalchemy import create_engine
+    from sqlalchemy.pool import StaticPool
     from sqlalchemy.exc import IntegrityError
     from sqlalchemy.orm import sessionmaker
 
@@ -40,7 +41,11 @@ except ModuleNotFoundError:
 @unittest.skipUnless(API_TEST_DEPS_AVAILABLE, "FastAPI/SQLAlchemy are not installed")
 class BinderAllocatedQuantityTests(unittest.TestCase):
     def setUp(self):
-        engine = create_engine("sqlite:///:memory:")
+        engine = create_engine(
+            "sqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,  # the CSV import runs in a worker thread
+        )
         Base.metadata.create_all(engine)
         Session = sessionmaker(bind=engine)
         self.Session = Session
