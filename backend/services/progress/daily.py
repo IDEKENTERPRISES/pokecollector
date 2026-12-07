@@ -9,16 +9,8 @@ from sqlalchemy.orm import Session
 from models import UserDailyActivity, UserSetting
 from services.progress import quests as quest_module
 from services.progress import xp as xp_module
-from services.progress.checkin import DEFAULT_TIME_ZONE, TIME_ZONE_KEY, CheckinError, validate_time_zone
+from services.time_zone import user_zone  # noqa: F401  (the one shared zone lookup)
 from services.progress.streak import compute_streak
-
-
-def user_zone(db: Session, user_id: int) -> ZoneInfo:
-    row = db.query(UserSetting).filter(UserSetting.user_id == user_id, UserSetting.key == TIME_ZONE_KEY).first()
-    try:
-        return validate_time_zone(row.value if row else DEFAULT_TIME_ZONE)
-    except CheckinError:
-        return ZoneInfo(DEFAULT_TIME_ZONE)
 
 
 def local_today(zone: ZoneInfo, now: datetime.datetime | None = None) -> datetime.date:

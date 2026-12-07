@@ -7,11 +7,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from models import UserDailyActivity, UserSetting
+from services import time_zone as zones
 
 logger = logging.getLogger(__name__)
 
-TIME_ZONE_KEY = "time_zone"
-DEFAULT_TIME_ZONE = "Europe/London"
+TIME_ZONE_KEY = zones.TIME_ZONE_KEY
+DEFAULT_TIME_ZONE = zones.FALLBACK_TIME_ZONE
 
 
 class CheckinError(ValueError):
@@ -42,7 +43,7 @@ def record_checkin(
         try:
             suggested = validate_time_zone(time_zone).key
         except CheckinError:
-            suggested = DEFAULT_TIME_ZONE
+            suggested = zones.default_zone().key
         zone = ZoneInfo(suggested)
         try:
             with db.begin_nested():
@@ -54,12 +55,12 @@ def record_checkin(
             try:
                 zone = validate_time_zone(winner.value if winner else suggested)
             except CheckinError:
-                zone = ZoneInfo(DEFAULT_TIME_ZONE)
+                zone = zones.default_zone()
     else:
         try:
             zone = validate_time_zone(setting.value)
         except CheckinError:
-            zone = ZoneInfo(DEFAULT_TIME_ZONE)
+            zone = zones.default_zone()
     today_local = now.replace(tzinfo=datetime.timezone.utc).astimezone(zone).date()
 
     def find_row():

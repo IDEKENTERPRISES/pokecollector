@@ -754,6 +754,17 @@ def _run_migrations(conn):
         END$$""",
         # Same column on a database whose users table was created some other way.
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS whats_new_seen VARCHAR(24)",
+        # One queued notification per subject for the once-per-subject categories: drop the older
+        # duplicates (keep the sent row, else the earliest), then add the index. Safe to repeat.
+        """DELETE FROM notification_queue a USING notification_queue b
+           WHERE a.user_id = b.user_id AND a.category = b.category AND a.subject_key = b.subject_key
+             AND a.category NOT IN ('wishlist_alerts', 'wishlist_dips', 'big_movers')
+             AND a.id <> b.id
+             AND ((b.sent_at IS NOT NULL AND a.sent_at IS NULL)
+                  OR ((b.sent_at IS NOT NULL) = (a.sent_at IS NOT NULL) AND b.id < a.id))""",
+        """CREATE UNIQUE INDEX IF NOT EXISTS uq_notification_queue_once
+           ON notification_queue (user_id, category, subject_key)
+           WHERE category NOT IN ('wishlist_alerts', 'wishlist_dips', 'big_movers')""",
         # Amounts stored before they were validated (also covers restored backups).
         *money_cleanup_statements(),
         # "New" sets are dismissed per trainer; the detection time keeps them from being new

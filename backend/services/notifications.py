@@ -23,17 +23,16 @@ from __future__ import annotations
 import datetime
 import json
 import logging
-import os
 from dataclasses import dataclass
 from urllib.parse import quote
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from models import (
     Card, CollectionItem, NotificationQueue, Set, User, UserAchievement, UserSetting, WishlistItem,
 )
-from services import push, telegram
+from services import push, telegram, time_zone
 from services.job_isolation import trainer_savepoint
 from services.card_values import effective_market_price, normalize_price_field
 
@@ -52,6 +51,9 @@ DEFAULT_DIGEST_HOUR = 18
 QUIET_START_HOUR = 22
 QUIET_END_HOUR = 8
 QUEUE_RETENTION_DAYS = 30
+SEND_RETRY_MINUTES = 5
+MAX_SEND_FAILURES = 3
+ATTEMPTS_KEY = "send_attempts"
 # Shortest wait before a push held because the app was open is tried again.
 FOREGROUND_RETRY_SECONDS = 30
 
@@ -185,24 +187,8 @@ def show_details(db: Session, user_id: int) -> bool:
     return True if value is None else value.strip().lower() in {"true", "1", "yes", "on"}
 
 
-def server_zone() -> datetime.tzinfo:
-    name = os.getenv("TZ", "").strip()
-    if name:
-        try:
-            return ZoneInfo(name)
-        except (ZoneInfoNotFoundError, ValueError, OSError):
-            pass
-    return datetime.datetime.now().astimezone().tzinfo or datetime.timezone.utc
-
-
 def user_zone(db: Session, user_id: int) -> datetime.tzinfo:
-    name = _setting(db, user_id, TIME_ZONE_KEY)
-    if name:
-        try:
-            return ZoneInfo(name.strip())
-        except (ZoneInfoNotFoundError, ValueError, OSError):
-            pass
-    return server_zone()
+    return time_zone.user_zone(db, user_id)
 
 
 def _utc(dt: datetime.datetime) -> datetime.datetime:
@@ -278,10 +264,16 @@ def enqueue(
     send_after = now
     if not urgent and CATEGORIES[category].timing == INSTANT:
         send_after = send_time_for_instant(db, user_id, now)
-    db.add(NotificationQueue(
-        user_id=user_id, category=category, subject_key=subject_key, created_at=now, send_after=send_after,
-        details=details or None,
-    ))
+    try:
+        # A savepoint, so a simultaneous enqueue of the same subject (the unique index) is just "already queued".
+        with db.begin_nested():
+            db.add(NotificationQueue(
+                user_id=user_id, category=category, subject_key=subject_key, created_at=now,
+                send_after=send_after, details=details or None,
+            ))
+    except IntegrityError:
+        _log("not queued", category, user_id, subject_key, "duplicate")
+        return False
     _log("queued", category, user_id, subject_key, f"send_after={send_after.isoformat()}")
     return True
 
@@ -852,9 +844,55 @@ def swap_push_still_relevant(db: Session, row: NotificationQueue) -> bool:
     return offer.state == "completed"
 
 
+def mark_seen_in_app(
+    db: Session, user_id: int, category: str, subject_key: str, now: datetime.datetime | None = None
+) -> bool:
+    """The trainer opened what a held push was about, so the push is no longer needed.
+    Marks the pending queue row done; the caller commits. True when a row was marked."""
+    now = now or datetime.datetime.utcnow()
+    row = db.query(NotificationQueue).filter(
+        NotificationQueue.user_id == user_id,
+        NotificationQueue.category == category,
+        NotificationQueue.subject_key == subject_key,
+        NotificationQueue.sent_at.is_(None),
+    ).first()
+    if row is None:
+        return False
+    row.sent_at = now
+    _log("skipped", category, user_id, subject_key, "reason=already_seen_in_app")
+    return True
+
+
 def _mark_sent(rows, now: datetime.datetime) -> None:
     for row in rows:
         row.sent_at = now
+
+
+def _failed_sends(row: NotificationQueue) -> int:
+    value = (row.details or {}).get(ATTEMPTS_KEY)
+    return value if isinstance(value, int) and value > 0 else 0
+
+
+def _without_attempts(details):
+    """`details` as the payload builders should see it: no retry bookkeeping, None when nothing else is left."""
+    if not isinstance(details, dict) or ATTEMPTS_KEY not in details:
+        return details
+    return {k: v for k, v in details.items() if k != ATTEMPTS_KEY} or None
+
+
+def _retry_failed(row: NotificationQueue, now: datetime.datetime, failures: int) -> bool:
+    """A send raised: put the row back for another try in a few minutes, up to MAX_SEND_FAILURES tries.
+    `failures` is how many sends of this row have failed, this one included. False: gave up (row stays sent)."""
+    if failures >= MAX_SEND_FAILURES:
+        _log("gave up", row.category, row.user_id, row.subject_key, f"reason=send_failed attempts={failures}")
+        row.details = _without_attempts(row.details)
+        return False
+    row.sent_at = None
+    row.send_after = now + datetime.timedelta(minutes=SEND_RETRY_MINUTES)
+    row.details = {**(row.details or {}), ATTEMPTS_KEY: failures}
+    _log("retry", row.category, row.user_id, row.subject_key,
+         f"reason=send_failed attempts={failures} at={row.send_after.isoformat()}")
+    return True
 
 
 def _send(db: Session, user_id: int, payload: str, *, force: bool = True) -> dict | None:
@@ -882,6 +920,8 @@ def _deliver(db: Session, row: NotificationQueue, now: datetime.datetime, result
              note: str = "") -> None:
     """Push one instant row. A row that no device got because the app was open stays unsent."""
     outcome = _send(db, row.user_id, payload, force=not may_skip_in_foreground(row.category, row.details))
+    if outcome is None and _retry_failed(row, now, getattr(row, "_prior_failures", 0) + 1):
+        return
     if isinstance(outcome, dict) and outcome.get("skipped_foreground") and not outcome.get("sent"):
         row.sent_at = None
         row.send_after = now + datetime.timedelta(
@@ -946,6 +986,9 @@ def _flush_instant(db: Session, row: NotificationQueue, now: datetime.datetime, 
         flush_feed_activity(db, user_id, now, result)
         return
     count = scans_needing_review(db, user_id) if category == "scans_ready" else 0
+    row._prior_failures = _failed_sends(row)
+    if row._prior_failures:
+        row.details = _without_attempts(row.details)
     row.sent_at = now
     if not category_enabled(db, user_id, category):
         _log("skipped", category, user_id, subject, "reason=category_off")
@@ -1042,7 +1085,7 @@ def _flush_digest(db: Session, user_id: int, rows, now: datetime.datetime, resul
     for row in rows:
         if category_enabled(db, user_id, row.category):
             counts[row.category] = counts.get(row.category, 0) + 1
-            groups.setdefault(row.category, []).append(row.details)
+            groups.setdefault(row.category, []).append(_without_attempts(row.details))
     _mark_sent(rows, now)
     if show_details(db, user_id):
         payload = build_detail_digest_payload(groups)
@@ -1050,6 +1093,11 @@ def _flush_digest(db: Session, user_id: int, rows, now: datetime.datetime, resul
         payload = build_digest_payload(counts)
     if payload:
         outcome = _send(db, user_id, payload)
+        if outcome is None:
+            # The send raised: try again in a few minutes, and do not count today's digest as sent.
+            for row in rows:
+                _retry_failed(row, now, _failed_sends(row) + 1)
+            return
         _set_setting(db, user_id, LAST_DIGEST_KEY, today)
         result["digests"] += 1
         logger.info(
@@ -1282,6 +1330,12 @@ def _hold_feed_rows(rows, until: datetime.datetime) -> None:
         row.details = {**(row.details or {}), "capped": True}
 
 
+def _retry_feed_rows(rows, now: datetime.datetime) -> bool:
+    """A feed push raised: hold its rows for another try. False once the retries are used up."""
+    failures = max(_failed_sends(r) for r in rows) + 1
+    return [_retry_failed(row, now, failures) for row in rows][0]
+
+
 def flush_feed_activity(db: Session, user_id: int, now: datetime.datetime, result: dict) -> None:
     """Send what is due for one trainer: one push per event, or one summary after the cap held pushes back.
     Handles every due row of the trainer at once, so the rows of one event fold into one push."""
@@ -1326,6 +1380,8 @@ def flush_feed_activity(db: Session, user_id: int, now: datetime.datetime, resul
             _hold_feed_rows(all_rows, until)
             return
         outcome = _send(db, user_id, build_feed_activity_payload([r.details or {} for r in all_rows], detailed))
+        if outcome is None and _retry_feed_rows(all_rows, now):
+            return
         _mark_feed_rows(all_rows, now, pushed=True)
         result["instant"] += 1
         _log("flushed", "feed_activity", user_id, "summary", _sent_reason(outcome))
@@ -1337,6 +1393,8 @@ def flush_feed_activity(db: Session, user_id: int, now: datetime.datetime, resul
             _log("deferred", "feed_activity", user_id, f"e{event_id}", f"reason=hourly_cap until={until.isoformat()}")
             continue
         outcome = _send(db, user_id, build_feed_activity_payload([r.details or {} for r in rows], detailed, event_id))
+        if outcome is None and _retry_feed_rows(rows, now):
+            continue
         _mark_feed_rows(rows, now, pushed=True)
         db.flush()
         result["instant"] += 1

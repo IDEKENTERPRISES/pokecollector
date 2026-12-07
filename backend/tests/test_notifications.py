@@ -770,5 +770,173 @@ class StoredDetailsTests(NotificationTestCase):
         self.assertFalse(n.show_details(self.db, self.user.id))
 
 
+@unittest.skipUnless(DEPS_AVAILABLE, SKIP_REASON)
+class SendRetryTests(NotificationTestCase):
+    def setUp(self):
+        super().setUp()
+        self.user = _user(self.db, time_zone="UTC")
+
+    def queued(self, category="badges", key="badge:first_set"):
+        n.enqueue(self.db, self.user.id, category, key, now=NOON_UTC, details={"badge_id": "first_set"})
+        self.db.commit()
+        return self.db.query(NotificationQueue).filter_by(category=category).one()
+
+    def test_a_failed_send_is_retried_in_five_minutes_then_given_up_after_three(self):
+        from models import UserAchievement as UA
+        self.db.add(UA(user_id=self.user.id, achievement_id="first_set", seen_at=None))
+        self.db.commit()
+        row = self.queued()
+        times = [NOON_UTC + datetime.timedelta(minutes=5 * i) for i in range(1, 6)]
+        with patch.object(n.push, "send_to_user", side_effect=RuntimeError("down")) as send:
+            n.flush_due(self.db, now=NOON_UTC)
+            self.db.refresh(row)
+            self.assertIsNone(row.sent_at)
+            self.assertEqual(row.send_after, NOON_UTC + datetime.timedelta(minutes=5))
+            self.assertEqual(row.details["send_attempts"], 1)
+            n.flush_due(self.db, now=times[0])
+            self.db.refresh(row)
+            self.assertIsNone(row.sent_at)
+            self.assertEqual(row.details["send_attempts"], 2)
+            n.flush_due(self.db, now=times[1])  # the third failure ends the retries
+            self.db.refresh(row)
+            self.assertIsNotNone(row.sent_at)
+            self.assertNotIn("send_attempts", row.details)
+            n.flush_due(self.db, now=times[2])
+            self.assertEqual(send.call_count, 3)
+
+    def test_a_retried_send_that_works_is_sent_once_with_clean_details(self):
+        from models import UserAchievement as UA
+        self.db.add(UA(user_id=self.user.id, achievement_id="first_set", seen_at=None))
+        self.db.commit()
+        row = self.queued()
+        with patch.object(n.push, "send_to_user", side_effect=RuntimeError("down")):
+            n.flush_due(self.db, now=NOON_UTC)
+        result = n.flush_due(self.db, now=NOON_UTC + datetime.timedelta(minutes=5))
+        self.assertEqual(result["instant"], 1)
+        self.db.refresh(row)
+        self.assertIsNotNone(row.sent_at)
+        self.assertEqual(row.details, {"badge_id": "first_set"})
+        self.assertEqual(len(self.payloads()), 1)
+
+    def test_a_normal_no_device_outcome_is_not_retried(self):
+        from models import UserAchievement as UA
+        self.db.add(UA(user_id=self.user.id, achievement_id="first_set", seen_at=None))
+        self.db.commit()
+        row = self.queued()
+        outcome = {"sent": 0, "removed": 0, "skipped_foreground": 0}
+        with patch.object(n.push, "send_to_user", return_value=outcome) as send:
+            n.flush_due(self.db, now=NOON_UTC)
+            n.flush_due(self.db, now=NOON_UTC + datetime.timedelta(minutes=10))
+        self.assertEqual(send.call_count, 1)
+        self.db.refresh(row)
+        self.assertIsNotNone(row.sent_at)
+
+    def test_the_digest_day_is_only_used_up_by_a_send_that_did_not_fail(self):
+        for key in ("set:a", "set:b"):
+            n.enqueue(self.db, self.user.id, "new_sets", key, now=NOON_UTC, details={"name": key})
+        self.db.commit()
+        evening = datetime.datetime(2026, 10, 28, 18, 0)
+        with patch.object(n.push, "send_to_user", side_effect=RuntimeError("down")):
+            result = n.flush_due(self.db, now=evening)
+        self.assertEqual(result["digests"], 0)
+        self.assertIsNone(n._setting(self.db, self.user.id, n.LAST_DIGEST_KEY))
+        rows = self.db.query(NotificationQueue).filter_by(category="new_sets").all()
+        self.assertTrue(all(r.sent_at is None for r in rows))
+        result = n.flush_due(self.db, now=evening + datetime.timedelta(minutes=5))
+        self.assertEqual(result["digests"], 1)
+        self.assertEqual(n._setting(self.db, self.user.id, n.LAST_DIGEST_KEY), "2026-10-28")
+        self.assertEqual(len(self.payloads()), 1)
+        self.assertIn("set:a", self.payloads()[0]["notification"]["body"])
+
+
+@unittest.skipUnless(DEPS_AVAILABLE, SKIP_REASON)
+class DuplicateEnqueueTests(NotificationTestCase):
+    def setUp(self):
+        super().setUp()
+        self.user = _user(self.db, time_zone="UTC")
+
+    def count(self, category):
+        return self.db.query(NotificationQueue).filter_by(category=category).count()
+
+    def test_a_subject_is_queued_once_even_when_two_enqueues_race(self):
+        self.assertTrue(n.enqueue(self.db, self.user.id, "new_sets", "set:a", now=NOON_UTC))
+        self.db.commit()
+        real_query = self.db.query
+        state = {"hidden": False}
+
+        class _Empty:
+            def filter(self, *args, **kwargs):
+                return self
+
+            def first(self):
+                return None
+
+        def query(*entities, **kwargs):
+            if entities and entities[0] is NotificationQueue and not state["hidden"]:
+                state["hidden"] = True
+                return _Empty()
+            return real_query(*entities, **kwargs)
+
+        with patch.object(self.db, "query", side_effect=query):
+            self.assertFalse(n.enqueue(self.db, self.user.id, "new_sets", "set:a", now=NOON_UTC))
+        self.db.commit()
+        self.assertEqual(self.count("new_sets"), 1)
+
+    def test_the_index_lets_repeating_categories_queue_a_subject_again(self):
+        from sqlalchemy.exc import IntegrityError
+        self.db.add(NotificationQueue(user_id=self.user.id, category="badges", subject_key="b", details=None))
+        self.db.commit()
+        self.db.add(NotificationQueue(user_id=self.user.id, category="badges", subject_key="b", details=None))
+        with self.assertRaises(IntegrityError):
+            self.db.commit()
+        self.db.rollback()
+        for _ in range(2):
+            self.db.add(NotificationQueue(user_id=self.user.id, category="wishlist_dips", subject_key="card:x"))
+        self.db.commit()
+        self.assertEqual(self.count("wishlist_dips"), 2)
+
+
+class ZoneHelperTests(unittest.TestCase):
+    def test_stored_zone_then_tz_then_london(self):
+        from services import time_zone as zones
+        with patch.dict("os.environ", {"TZ": "Europe/Berlin"}):
+            self.assertEqual(zones.default_zone().key, "Europe/Berlin")
+        for bad in ("", "Mars/Olympus", ":UTC"):
+            with patch.dict("os.environ", {"TZ": bad}):
+                self.assertEqual(zones.default_zone().key, "Europe/London")
+
+    @unittest.skipUnless(DEPS_AVAILABLE, SKIP_REASON)
+    def test_notifications_and_the_daily_loop_agree(self):
+        from services.progress import daily
+        db = _db()
+        stored = _user(db, "stored", time_zone="Pacific/Auckland")
+        bare = _user(db, "bare")
+        broken = _user(db, "broken", time_zone="Nowhere/Land")
+        with patch.dict("os.environ", {"TZ": "America/New_York"}):
+            for user, expected in ((stored, "Pacific/Auckland"), (bare, "America/New_York"), (broken, "America/New_York")):
+                self.assertEqual(n.user_zone(db, user.id).key, expected)
+                self.assertEqual(daily.user_zone(db, user.id).key, expected)
+        with patch.dict("os.environ", {"TZ": ""}):
+            self.assertEqual(n.user_zone(db, bare.id).key, "Europe/London")
+            self.assertEqual(daily.user_zone(db, bare.id).key, "Europe/London")
+
+
+@unittest.skipUnless(DEPS_AVAILABLE, SKIP_REASON)
+class SeenInAppTests(NotificationTestCase):
+    def test_a_recap_row_the_trainer_already_opened_is_not_pushed(self):
+        user = _user(self.db, time_zone="UTC")
+        self.db.add(UserSetting(user_id=user.id, key="notify_weekly_recap", value="true"))
+        self.db.commit()
+        self.assertTrue(n.enqueue(self.db, user.id, "weekly_recap", "week:2026-W44", now=NOON_UTC))
+        self.db.commit()
+        self.assertFalse(n.mark_seen_in_app(self.db, user.id, "weekly_recap", "week:2026-W99"))
+        self.assertFalse(n.mark_seen_in_app(self.db, user.id, "wrapped", "week:2026-W44"))
+        self.assertTrue(n.mark_seen_in_app(self.db, user.id, "weekly_recap", "week:2026-W44", now=NOON_UTC))
+        self.assertFalse(n.mark_seen_in_app(self.db, user.id, "weekly_recap", "week:2026-W44"))
+        self.db.commit()
+        n.flush_due(self.db, now=NOON_UTC + datetime.timedelta(minutes=1))
+        self.assertEqual(self.payloads(), [])
+
+
 if __name__ == "__main__":
     unittest.main()
