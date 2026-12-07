@@ -13,7 +13,7 @@ import {
 } from './pictures.js'
 import { createPictureStore } from './pictureStore.js'
 import { dismissPictureMigrationNotice, migrateLegacyPictureCaches, readPictureMigrationNotice, writePictureMigrationNotice } from './pictureMigration.js'
-import { AbortedError, OfflineError, runCardDbSync } from './sync.js'
+import { AbortedError, OfflineError, isDisabledAnswer, runCardDbSync } from './sync.js'
 
 export const PREFS_KEY = 'pc-carddb-prefs'
 export const SYNC_THROTTLE_MS = 60 * 1000
@@ -60,16 +60,21 @@ export function createFetchJson({ fetchImpl = globalThis.fetch?.bind(globalThis)
     for (let attempt = 0; ; attempt += 1) {
       let response
       let data
+      let disabled = false
       try {
         const token = getToken()
         // The deadline covers the body too: a stalled connection must not hang a sync for good.
-        ;({ response, data } = await timed(async inner => {
+        ;({ response, data, disabled } = await timed(async inner => {
           const reply = await fetchImpl(path, {
             signal: inner,
             cache: 'no-cache',
             headers: { Accept: 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
           })
-          return { response: reply, data: reply.ok && reply.status !== 304 ? await reply.json() : undefined }
+          if (reply.ok && reply.status !== 304) return { response: reply, data: await reply.json() }
+          // A 403/404 body is read only to tell the server's "turned off" answer from a proxy page.
+          const refused = reply.status === 404 || reply.status === 403
+          const body = refused ? await Promise.resolve().then(() => reply.json()).catch(() => undefined) : undefined
+          return { response: reply, data: undefined, disabled: isDisabledAnswer(body) }
         }, JSON_TIMEOUT_MS, signal))
       } catch (error) {
         if (signal?.aborted) throw new AbortedError()
@@ -80,7 +85,7 @@ export function createFetchJson({ fetchImpl = globalThis.fetch?.bind(globalThis)
         await sleep(Number.isFinite(wait) && wait > 0 ? Math.min(wait, 30) * 1000 : 2000 * (attempt + 1))
         continue
       }
-      if (response.status === 404 || response.status === 403) return { status: response.status }
+      if (response.status === 404 || response.status === 403) return { status: response.status, disabled }
       if (!response.ok) {
         const error = new Error(`HTTP ${response.status}`)
         error.status = response.status
@@ -139,6 +144,7 @@ const initialSnapshot = () => ({
   languages: {},
   prefs: { enabled: true, languages: {}, pictures: {} },
   storageOk: true,
+  storageFull: false, // out of space while saving sets or prices (recoverable)
   error: null,
   picturesNeedRedownload: false, // true while picturesMigrated is not empty
   picturesMigrated: [], // languages whose old pictures were removed (F16a): Settings says to download again
@@ -223,7 +229,7 @@ export function createCardDbController({
           emit({ status: 'error', storageOk: false, error: 'storage' })
           return
         }
-        emit({ storageOk: true })
+        emit({ storageOk: true, storageFull: false })
         const result = await runCardDbSync({
           wantedLanguages: available => wantedLanguages(snapshot.prefs, available),
           store,
@@ -251,6 +257,7 @@ export function createCardDbController({
         await refreshLanguages()
       } catch (error) {
         if (error instanceof AbortedError) emit({ status: 'idle', progress: null })
+        else if (error instanceof OfflineError && error.message === 'storage') emit({ status: 'error', storageFull: true, error: 'storage', progress: null })
         else if (error instanceof OfflineError) emit({ status: isOnline() ? 'error' : 'offline', error: error.message, progress: null })
         else emit({ status: 'error', error: error?.message || 'error', progress: null })
         await refreshLanguages().catch(() => {})

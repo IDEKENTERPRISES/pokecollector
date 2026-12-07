@@ -35,7 +35,7 @@ function setup({ manifest, online = true, ...extra } = {}) {
   const state = { manifest, online, requests: [] }
   const fetchJson = async path => {
     state.requests.push(path)
-    if (path === MANIFEST_PATH) return state.manifest ? { status: 200, data: state.manifest } : { status: 404 }
+    if (path === MANIFEST_PATH) return state.manifest ? { status: 200, data: state.manifest } : { status: state.refusal ?? 404, disabled: state.refusal === undefined }
     if (path.includes('/prices/')) return { status: 200, data: { fields: ['price_market'], rows: [] } }
     const setId = decodeURIComponent(path.split('/').pop())
     return {
@@ -102,7 +102,35 @@ describe('createFetchJson', () => {
     expect(fetchImpl.mock.calls[0][1].headers.Authorization).toBe('Bearer tok')
     expect(sleep).toHaveBeenCalledWith(1000)
     const missing = createFetchJson({ fetchImpl: async () => ({ status: 404, ok: false, headers: new Headers() }), getToken: () => null, sleep })
-    expect(await missing('/y')).toEqual({ status: 404 })
+    expect(await missing('/y')).toEqual({ status: 404, disabled: false })
+    const off = createFetchJson({ fetchImpl: async () => ({ status: 404, ok: false, headers: new Headers(), json: async () => ({ detail: 'Offline card database is turned off' }) }), getToken: () => null, sleep })
+    expect(await off('/y')).toEqual({ status: 404, disabled: true })
+    const html = createFetchJson({ fetchImpl: async () => ({ status: 403, ok: false, headers: new Headers(), json: async () => { throw new SyntaxError('not json') } }), getToken: () => null, sleep })
+    expect(await html('/y')).toEqual({ status: 403, disabled: false })
+  })
+})
+
+describe('controller sync safety', () => {
+  it('keeps the downloaded database when the manifest answer is a bare 403', async () => {
+    const { controller, state } = setup({ manifest: manifest() })
+    await controller.sync({ force: true })
+    state.manifest = null
+    state.refusal = 403
+    await controller.sync({ force: true })
+    expect(controller.getSnapshot().status).toBe('error')
+    expect(controller.getSnapshot().serverEnabled).toBe(true)
+    expect(Object.keys(controller.getSnapshot().languages)).toContain('en')
+  })
+
+  it('reports a full device as a recoverable storage-full state, then clears it on the next good run', async () => {
+    const { controller, store } = setup({ manifest: manifest() })
+    const putSet = store.putSet
+    store.putSet = async () => false
+    await controller.sync({ force: true })
+    expect(controller.getSnapshot()).toMatchObject({ status: 'error', storageFull: true, storageOk: true })
+    store.putSet = putSet
+    await controller.sync({ force: true })
+    expect(controller.getSnapshot()).toMatchObject({ status: 'idle', storageFull: false })
   })
 })
 
@@ -240,7 +268,7 @@ describe('pictures', () => {
       return { status: 200, buffer: buildPack([{ id: 'a_en-1', bytes: new Uint8Array(3) }]) }
     })
     await first.controller.startPictures('en')
-    const second = createCardDbController({ store: first.store, fetchJson: async () => ({ status: 404 }), storage: first.storage, pictureStore: first.pictureStore, deleteCache: first.cacheApi.remove, listCaches: first.cacheApi.keys })
+    const second = createCardDbController({ store: first.store, fetchJson: async () => ({ status: 404, disabled: true }), storage: first.storage, pictureStore: first.pictureStore, deleteCache: first.cacheApi.remove, listCaches: first.cacheApi.keys })
     await second.hydrate()
     await second.inspectPictures('en')
     expect(second.getSnapshot().languages.en.pictures).toMatchObject({ status: 'paused', doneSets: 1, totalSets: 2 })

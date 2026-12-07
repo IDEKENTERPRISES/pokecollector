@@ -231,6 +231,7 @@ export default function OfflineCardDbSection() {
   } else if (db.status === 'checking') status = t('offlineDb.checking')
   else if (db.status === 'offline') status = t('offlineDb.waiting')
   else if (!db.storageOk) status = t('offlineDb.storageFailed')
+  else if (db.storageFull) status = t('offlineDb.storageFull')
   else if (db.status === 'error') status = t('offlineDb.failed')
 
   return (

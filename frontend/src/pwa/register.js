@@ -4,8 +4,23 @@ import { FOREGROUND_UPDATE_CHECK_MS } from '../offline/constants'
 import { suppressNextSplash } from '../components/splash/launch'
 
 const CHECKED_AT_KEY = 'pc.swCheckedAt'
-const RELOADED_KEY = 'pc.reloaded'
-const PRELOAD_RELOAD_KEY = 'pc.preloadReloaded'
+// Reload guards store the time of the last reload, not a once-per-session flag: every later update in a
+// long-lived session must still reload, and only a reload that just happened is skipped (no loops).
+const RELOADED_KEY = 'pc.reloadedAt'
+const PRELOAD_RELOAD_KEY = 'pc.preloadReloadedAt'
+export const RELOAD_LOOP_WINDOW_MS = 15 * 1000
+
+// True when this key recorded a reload within the window; otherwise records one now.
+function reloadedRecently(store, key, now = Date.now()) {
+  try {
+    const last = Number(store?.getItem(key)) || 0
+    if (last && now - last >= 0 && now - last < RELOAD_LOOP_WINDOW_MS) return true
+    store?.setItem(key, String(now))
+  } catch {
+    // ignore: without storage a reload is still allowed
+  }
+  return false
+}
 
 // Update guards: other features register a function that returns true while a reload
 // would lose work (staged scanner photos, an outbox item being sent).
@@ -65,12 +80,7 @@ export function applyUpdate(registration) {
   if (!waiting) return { applied: false, blocked: false }
   const store = session()
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    try {
-      if (store?.getItem(RELOADED_KEY)) return
-      store?.setItem(RELOADED_KEY, '1')
-    } catch {
-      // ignore
-    }
+    if (reloadedRecently(store, RELOADED_KEY)) return
     // The update reload is not a fresh launch: come back without the splash.
     suppressNextSplash(store)
     window.location.reload()
@@ -156,12 +166,7 @@ export function handlePreloadError(event, { onUpdateReady, registration } = {}) 
     return
   }
   const store = session()
-  try {
-    if (store?.getItem(PRELOAD_RELOAD_KEY)) return
-    store?.setItem(PRELOAD_RELOAD_KEY, '1')
-  } catch {
-    // ignore
-  }
+  if (reloadedRecently(store, PRELOAD_RELOAD_KEY)) return
   suppressNextSplash(store)
   window.location.reload()
 }

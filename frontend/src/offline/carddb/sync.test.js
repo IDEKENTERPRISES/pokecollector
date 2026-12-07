@@ -23,7 +23,7 @@ function fakeServer(initial) {
     state.requests.push(path)
     if (state.offline) throw new Error('Network Error')
     if (state.failAt === path) throw new Error('Network Error')
-    if (path === MANIFEST_PATH) return { status: state.manifest ? 200 : 404, data: state.manifest }
+    if (path === MANIFEST_PATH) return state.manifest ? { status: 200, data: state.manifest } : { status: state.refusal ?? 404, disabled: state.refusal === undefined }
     if (path.includes('/prices/')) return { status: 200, etag: state.pricesEtag, data: { fields: ['price_market'], rows: [['a_en', 1]] } }
     const setId = decodeURIComponent(path.split('/').pop())
     if (payloads[setId] === null) return { status: 404 }
@@ -140,6 +140,17 @@ describe('runCardDbSync', () => {
     const result = await runCardDbSync({ wantedLanguages: ['en'], store, fetchJson: server.fetchJson })
     expect(result.status).toBe('disabled')
     expect(await store.listLanguages()).toEqual([])
+  })
+
+  it('keeps the downloaded data on a 403/404 that is not the explicit turned-off answer', async () => {
+    const server = fakeServer(manifestWith([entry('a', 'h1')]))
+    await runCardDbSync({ wantedLanguages: ['en'], store, fetchJson: server.fetchJson })
+    server.state.manifest = null
+    for (const refusal of [403, 404]) {
+      server.state.refusal = refusal
+      await expect(runCardDbSync({ wantedLanguages: ['en'], store, fetchJson: server.fetchJson })).rejects.toBeInstanceOf(OfflineError)
+      expect(await store.listLanguages()).toEqual(['en'])
+    }
   })
 
   it('treats a storage failure as "off": the run fails instead of pretending it saved', async () => {

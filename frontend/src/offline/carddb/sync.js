@@ -24,6 +24,11 @@ export function planSync(remote, local) {
   }
 }
 
+// The server's explicit answer when the feature is switched off (a 404 with this JSON detail). Any
+// other 403/404 (a proxy or ban page, an older build without the route) is not a switch-off.
+export const DISABLED_DETAIL = 'Offline card database is turned off'
+export const isDisabledAnswer = body => body?.detail === DISABLED_DETAIL
+
 export class OfflineError extends Error {}
 export class AbortedError extends Error {}
 
@@ -134,6 +139,8 @@ export async function runCardDbSync({ wantedLanguages, store, fetchJson, signal,
   try {
     const response = await fetchJson(MANIFEST_PATH, signal)
     if (response.status === 404 || response.status === 403) {
+      // Only the server's explicit "turned off" answer clears the downloaded data.
+      if (!response.disabled) throw new OfflineError(`manifest-${response.status}`)
       await store.clearAll()
       return { status: 'disabled', languages: [] }
     }
