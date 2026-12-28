@@ -1,3 +1,4 @@
+import datetime
 from sqlalchemy import (
     Column, String, Integer, Float, DateTime, Date, Boolean,
     CheckConstraint, ForeignKey, Text, JSON, UniqueConstraint, LargeBinary, Index, Table, text
@@ -335,6 +336,36 @@ class CollectionItem(Base):
     @property
     def printing_details(self):
         return self.printing_detail_tags
+
+
+class CollectionAddition(Base):
+    """One dated record of copies added to a trainer's collection.
+
+    The collection row holds only the current quantity; this keeps when copies
+    arrived. Recap, Wrapped, the add-a-card quest and big pulls read it, so a
+    copy merged into an old row, or later sold or traded, is still counted in
+    the period it was added. Written by services/collection_additions.py.
+    """
+
+    __tablename__ = "collection_additions"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    collection_item_id = Column(Integer, ForeignKey("collection.id", ondelete="SET NULL"), nullable=True, index=True)
+    card_id = Column(String, ForeignKey("cards.id", ondelete="CASCADE"), nullable=False)
+    variant = Column(String, nullable=False, default="Normal")
+    lang = Column(String, nullable=True)
+    quantity = Column(Integer, nullable=False, default=1)
+    added_at = Column(DateTime, nullable=False, default=datetime.datetime.utcnow)
+    acquired_at = Column(DateTime, nullable=True)
+    source = Column(String(20), nullable=False, default="add")
+    trade_id = Column(Integer, ForeignKey("trades.id", ondelete="SET NULL"), nullable=True, index=True)
+    trade_item_id = Column(Integer, ForeignKey("trade_items.id", ondelete="SET NULL"), nullable=True, index=True)
+
+    __table_args__ = (
+        CheckConstraint("quantity >= 1", name="ck_collection_additions_quantity"),
+        Index("ix_collection_additions_user_added", "user_id", "added_at"),
+    )
 
 
 class CollectionCardPhoto(Base):
