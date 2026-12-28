@@ -996,6 +996,8 @@ class ProgressState(Base):
     dirty_at = Column(DateTime, nullable=True, index=True)
     completed_sets = Column(JSON, nullable=False, default=list)
     last_seen_collection_id = Column(Integer, nullable=False, default=0)
+    # Newest collection_additions row the big-pull check has looked at.
+    last_seen_addition_id = Column(Integer, nullable=False, default=0)
     state_version = Column(Integer, nullable=False, default=1)
 
 

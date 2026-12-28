@@ -82,8 +82,7 @@ class WindowTests(RecapBase):
 @unittest.skipUnless(DEPS_AVAILABLE, "FastAPI is not installed")
 class ContentTests(RecapBase):
     def test_counts_cards_by_quantity_and_picks_the_best_pull(self):
-        cheap = self.own("tst-001", acquired_at=IN_WEEK)
-        cheap.quantity = 3
+        self.own("tst-001", acquired_at=IN_WEEK, quantity=3)
         self.own("big-001", added_at=IN_WEEK)  # added_at when acquired_at is empty; EUR 30
         self.own("tst-002", acquired_at=datetime.datetime(2026, 10, 20))  # the week before
         self.own("big-002", user=self.other, acquired_at=IN_WEEK)  # someone else's
@@ -190,9 +189,7 @@ class PushTests(RecapBase):
 
     def test_text_names_the_numbers_but_no_amount(self):
         self.enable()
-        item = self.own("big-001", acquired_at=IN_WEEK)
-        item.quantity = 2
-        self.db.commit()
+        self.own("big-001", acquired_at=IN_WEEK, quantity=2)
         recap.queue_weekly_recaps(self.db, SUNDAY_1800)
         details = self.queued()[0].details
         title, body = recap.build_recap_push(details)
@@ -242,8 +239,7 @@ class WrappedTests(RecapBase):
             self.assertEqual(recap.wrapped(self.db, self.user.id, 2026, now=datetime.datetime(2026, 10, 29, 12))["year"], 2026)
 
     def test_totals_and_highlights(self):
-        a = self.own("tst-001", acquired_at=datetime.datetime(2026, 3, 5), )
-        a.quantity = 2
+        self.own("tst-001", acquired_at=datetime.datetime(2026, 3, 5), quantity=2)
         self.own("tst-002", acquired_at=datetime.datetime(2026, 3, 9))
         self.own("big-001", acquired_at=datetime.datetime(2026, 8, 1))
         self.own("big-002", acquired_at=datetime.datetime(2025, 12, 31))  # last year
@@ -372,9 +368,7 @@ class WrappedReadyPushTests(RecapBase):
 
     def with_cards(self):
         self.own("tst-001", acquired_at=datetime.datetime(2026, 3, 5))
-        item = self.own("tst-002", acquired_at=datetime.datetime(2026, 4, 5))
-        item.quantity = 2
-        self.db.commit()
+        self.own("tst-002", acquired_at=datetime.datetime(2026, 4, 5), quantity=2)
 
     def set_zone(self, name):
         self.db.query(UserSetting).filter_by(user_id=self.user.id, key="time_zone").delete()
