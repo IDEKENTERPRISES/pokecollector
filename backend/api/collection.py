@@ -17,6 +17,13 @@ from schemas import (
 from services import pokemon_api
 from services.card_fallbacks import apply_cross_language_fallbacks, build_missing_language_card
 from services.card_numbers import card_number_matches
+from services.collection_additions import (
+    detach_additions,
+    record_addition,
+    remove_recent_additions,
+    set_acquired_at as set_additions_acquired_at,
+    sync_identity as sync_additions_identity,
+)
 from services.collection_photos import MAX_UPLOAD_BYTES, InvalidPhoto, normalize_photo
 from services.card_visibility import visible_any_card_filter, visible_card_filter
 from services.text_search import accent_insensitive_contains, json_array_text_matches, normalize_search_term
@@ -315,8 +322,9 @@ def _upsert_collection_item(
     item: CollectionItemCreate,
     *,
     ensure_catalogue_card: bool = True,
+    source: str = "add",
 ) -> tuple[str, CollectionItem]:
-    """Stage one collection add and return its action and database row."""
+    """Stage one collection add, record its dated addition, and return its action and database row."""
     item_lang = _collection_item_language(item.card_id, item.lang)
     item_variant = _normalize_collection_variant(item.variant)
 
@@ -368,7 +376,9 @@ def _upsert_collection_item(
         ).first()
 
     if existing:
-        existing.quantity += item.quantity or 1
+        added_quantity = int(item.quantity or 1)
+        existing.quantity += added_quantity
+        record_addition(db, existing, added_quantity, source)
         return "updated", existing
 
     created = CollectionItem(
@@ -383,12 +393,15 @@ def _upsert_collection_item(
     )
     created.printing_detail_tags = requested_tags
     db.add(created)
+    record_addition(db, created, int(item.quantity or 1), source)
     return "added", created
 
 
-def _add_collection_item(db: Session, current_user: User, item: CollectionItemCreate, commit: bool = True) -> str:
+def _add_collection_item(
+    db: Session, current_user: User, item: CollectionItemCreate, commit: bool = True, source: str = "add"
+) -> str:
     """Add one item and return "added" or "updated"."""
-    status, _row = _upsert_collection_item(db, current_user, item)
+    status, _row = _upsert_collection_item(db, current_user, item, source=source)
     if commit:
         db.commit()
     return status
@@ -772,7 +785,7 @@ async def import_collection_csv(
 
     for item in validated_items.values():
         try:
-            status = _add_collection_item(db, current_user, item, commit=False)
+            status = _add_collection_item(db, current_user, item, commit=False, source="csv")
             if status == "added":
                 added += 1
             else:
@@ -1023,8 +1036,21 @@ def update_collection_item(
             synchronize_session=False,
         )
 
+    old_quantity = int(item.quantity or 0)
+    old_identity = (item.card_id, item.variant, item.lang)
     for field, value in update_data.items():
         setattr(item, field, value)
+    if "quantity" in update_data and update_data["quantity"] is not None:
+        # Raising the quantity adds copies (dated now); lowering it by hand corrects a mistake.
+        difference = int(item.quantity or 0) - old_quantity
+        if difference > 0:
+            record_addition(db, item, difference, "edit")
+        elif difference < 0:
+            remove_recent_additions(db, item.id, -difference)
+    if (item.card_id, item.variant, item.lang) != old_identity:
+        sync_additions_identity(db, item)
+    if "acquired_at" in update_data:
+        set_additions_acquired_at(db, item.id, item.acquired_at)
     if requested_tag_pairs is not None:
         item.printing_detail_tags = get_or_create_printing_detail_tags(
             db,
@@ -1083,6 +1109,9 @@ def remove_from_collection(
         )
 
     card_id = item.card_id
+    # Deleting a row corrects a mistake: recent additions of its copies come off the record.
+    remove_recent_additions(db, item.id, int(item.quantity or 0))
+    detach_additions(db, item.id)
     db.delete(item)
     db.flush()
     remaining = db.query(CollectionItem.id).filter(

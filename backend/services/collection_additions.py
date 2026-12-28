@@ -153,19 +153,21 @@ def sync_trade_item_additions(
     user_id: int,
     trade_id: int,
     trade_item_id: int,
-    quantity: int,
+    old_quantity: int,
+    new_quantity: int,
     item: CollectionItem | None,
     card_id: str | None = None,
     variant: str | None = None,
     lang: str | None = None,
     now: datetime.datetime | None = None,
 ) -> None:
-    """Make a trade's own additions for one incoming trade item total ``quantity`` copies.
+    """Follow an incoming trade item from ``old_quantity`` to ``new_quantity`` copies (0 to 0 for a new one).
 
-    Used for the first write and for every edit, so a trade is never counted twice. Fewer copies
-    take the newest additions of this trade item off (no 7-day limit: the trade itself changed);
-    more copies add the difference now. Identity changes are applied to what stays. ``item`` is the
-    collection row now holding the copies.
+    More copies add the difference now. Fewer take the difference off this trade item's own
+    additions, newest first, with no 7-day limit: the trade itself changed, and editing a trade
+    must never count a card twice. A trade made before the record existed has no additions of its
+    own, so lowering it leaves the (backfilled) ones alone. Identity changes are applied to the
+    additions that stay. ``item`` is the collection row now holding the copies.
     """
     def load():
         db.flush()
@@ -174,11 +176,11 @@ def sync_trade_item_additions(
             CollectionAddition.user_id == user_id,
         ).order_by(CollectionAddition.added_at.desc(), CollectionAddition.id.desc()).all()
 
+    old_quantity = max(int(old_quantity or 0), 0)
+    new_quantity = max(int(new_quantity or 0), 0)
     rows = load()
-    current = sum(int(r.quantity or 0) for r in rows)
-    quantity = max(int(quantity or 0), 0)
-    if quantity < current:
-        _take_off(rows, current - quantity, db)
+    if new_quantity < old_quantity:
+        _take_off(rows, old_quantity - new_quantity, db)
         rows = load()
     for row in rows:
         if variant is not None:
@@ -189,8 +191,10 @@ def sync_trade_item_additions(
             row.card_id = card_id
         if item is not None and item.id is not None:
             row.collection_item_id = item.id
-    if quantity > current and item is not None:
-        record_addition(db, item, quantity - current, "trade", now=now, trade_id=trade_id, trade_item_id=trade_item_id)
+    if new_quantity > old_quantity and item is not None:
+        record_addition(
+            db, item, new_quantity - old_quantity, "trade", now=now, trade_id=trade_id, trade_item_id=trade_item_id
+        )
 
 
 # ---- reading ----
@@ -227,3 +231,15 @@ def additions_added_between(
         CollectionAddition.added_at >= start,
         CollectionAddition.added_at < end,
     ).all()
+
+
+def detach_additions(db: Session, collection_item_id: int) -> None:
+    """The collection row is going away: its additions stay, no longer pointing at it.
+
+    PostgreSQL does this itself (ON DELETE SET NULL); doing it here keeps SQLite, which does not
+    enforce foreign keys, from leaving a pointer that a later row could reuse.
+    """
+    db.flush()
+    db.query(CollectionAddition).filter(
+        CollectionAddition.collection_item_id == collection_item_id
+    ).update({CollectionAddition.collection_item_id: None}, synchronize_session=False)
