@@ -426,6 +426,20 @@ class MigrationTests(AdditionsBase):
         self.assertEqual(rows[0].acquired_at, datetime.datetime(2026, 2, 1))
         self.assertEqual(rows[1].variant, "Holo")
 
+    def test_backfill_dates_a_row_without_added_at_by_acquired_at_and_skips_one_with_neither(self):
+        self.db.add_all([
+            CollectionItem(card_id="tst-001_en", user_id=self.user.id, quantity=1, variant="Normal", lang="en",
+                           added_at=None, acquired_at=datetime.datetime(2024, 5, 6)),
+            CollectionItem(card_id="tst-002_en", user_id=self.user.id, quantity=1, variant="Normal", lang="en",
+                           added_at=None, acquired_at=None),
+        ])
+        self.db.commit()
+        self.db.execute(text("UPDATE collection SET added_at = NULL"))
+        self.db.commit()
+        self.assertEqual(backfill_collection_additions(self.engine), 1)
+        rows = self.additions()
+        self.assertEqual([(r.card_id, r.added_at) for r in rows], [("tst-001_en", datetime.datetime(2024, 5, 6))])
+
     def test_backfill_leaves_rows_that_already_have_additions_alone(self):
         row = self.add(quantity=2)
         self.update(row, quantity=1)  # the record shrank with a correction
@@ -448,6 +462,10 @@ class WipeAndAccountTests(AdditionsBase):
         self.assertEqual(data_wipe.unclassified_tables(), set())
         order = [t.name for t in data_wipe.deletion_order()]
         self.assertLess(order.index("collection_additions"), order.index("users"))
+
+    def test_the_only_foreign_keys_point_to_users_collection_and_cards(self):
+        targets = {fk.column.table.name for fk in CollectionAddition.__table__.foreign_keys}
+        self.assertEqual(targets, {"users", "collection", "cards"})
 
     def test_the_backup_group_holds_the_table(self):
         from api.backup import BACKUP_GROUPS
@@ -495,8 +513,6 @@ ALTER TABLE ONLY public.collection_additions
     ADD CONSTRAINT collection_additions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 ALTER TABLE ONLY public.collection_additions
     ADD CONSTRAINT collection_additions_collection_item_id_fkey FOREIGN KEY (collection_item_id) REFERENCES public.collection(id) ON DELETE SET NULL;
-ALTER TABLE ONLY public.collection_additions
-    ADD CONSTRAINT collection_additions_trade_id_fkey FOREIGN KEY (trade_id) REFERENCES public.trades(id) ON DELETE SET NULL;
 """
 
 

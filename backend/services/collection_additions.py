@@ -123,16 +123,6 @@ def sync_identity(db: Session, item: CollectionItem) -> None:
     )
 
 
-def move_additions_to_card(db: Session, collection_item_ids: list[int], card_id: str) -> None:
-    """A custom card moved to a catalogue card: re-point the additions of the moved rows."""
-    if not collection_item_ids:
-        return
-    db.flush()
-    db.query(CollectionAddition).filter(
-        CollectionAddition.collection_item_id.in_(collection_item_ids)
-    ).update({CollectionAddition.card_id: card_id}, synchronize_session=False)
-
-
 def move_additions_between_rows(db: Session, from_item_id: int, to_item: CollectionItem) -> None:
     """Two rows merged into one (custom-card migration); no copy is added or removed."""
     db.flush()

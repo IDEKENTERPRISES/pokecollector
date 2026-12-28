@@ -359,8 +359,10 @@ class CollectionAddition(Base):
     added_at = Column(DateTime, nullable=False, default=datetime.datetime.utcnow)
     acquired_at = Column(DateTime, nullable=True)
     source = Column(String(20), nullable=False, default="add")
-    trade_id = Column(Integer, ForeignKey("trades.id", ondelete="SET NULL"), nullable=True, index=True)
-    trade_item_id = Column(Integer, ForeignKey("trade_items.id", ondelete="SET NULL"), nullable=True, index=True)
+    # Plain integers, no foreign keys (like TradeItem.created_collection_item_id): trades are in no
+    # backup group, so a collection-only restore must not depend on them.
+    trade_id = Column(Integer, nullable=True, index=True)
+    trade_item_id = Column(Integer, nullable=True, index=True)
 
     __table_args__ = (
         CheckConstraint("quantity >= 1", name="ck_collection_additions_quantity"),

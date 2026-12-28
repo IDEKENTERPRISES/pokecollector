@@ -793,7 +793,7 @@ def backfill_collection_additions(target_engine=None) -> int:
 
     Runs on every start and after a backup is restored, so it only touches rows that have no
     addition at all and can be repeated without counting anything twice. The date is the row's own
-    ``added_at`` (and ``acquired_at``): no attempt is made to guess when past merges happened.
+    ``added_at`` (else its ``acquired_at``; a row with neither is skipped, as it was never counted): no attempt is made to guess when past merges happened.
     Recap and Wrapped therefore show the same numbers right after the upgrade.
 
     The big-pull marker of every trainer moves past the rows written here, so history creates no
@@ -805,9 +805,10 @@ def backfill_collection_additions(target_engine=None) -> int:
             """INSERT INTO collection_additions
                    (user_id, collection_item_id, card_id, variant, lang, quantity, added_at, acquired_at, source)
                SELECT c.user_id, c.id, c.card_id, COALESCE(c.variant, 'Normal'), c.lang, c.quantity,
-                      COALESCE(c.added_at, CURRENT_TIMESTAMP), c.acquired_at, 'backfill'
+                      COALESCE(c.added_at, c.acquired_at), c.acquired_at, 'backfill'
                FROM collection c
                WHERE c.user_id IS NOT NULL AND c.card_id IS NOT NULL AND COALESCE(c.quantity, 0) >= 1
+                 AND COALESCE(c.added_at, c.acquired_at) IS NOT NULL
                  AND NOT EXISTS (SELECT 1 FROM collection_additions a WHERE a.collection_item_id = c.id)"""
         ))
         written = result.rowcount or 0

@@ -277,7 +277,7 @@ transaction as the quantity change and after `lock_user_card_allocations`.
 - Columns: `user_id` (deleted with the user), `collection_item_id` (NULL once the row is gone),
   `card_id` (deleted with the card), `variant`, `lang`, `quantity` (at least 1), `added_at`
   (naive UTC), `acquired_at` (the owner's own date, nullable), `source` (`add`, `scan`, `csv`,
-  `edit`, `trade`, `backfill`), `trade_id` and `trade_item_id` for cards received in a trade.
+  `edit`, `trade`, `backfill`), `trade_id` and `trade_item_id` (plain integers, no foreign keys, so a collection-only restore never depends on trades) for cards received in a trade.
 - An addition is: a manual, bulk, CSV or scanner add (new or merged row), a quantity raised in
   `PUT /collection/{id}` (the difference), and cards received in a trade or swap. Returning copies
   when a trade is edited, and merging rows when a custom card is migrated, are not additions.
@@ -293,7 +293,7 @@ transaction as the quantity change and after `lock_user_card_allocations`.
   rows, and record at most one event per collection row per day.
 - `database.backfill_collection_additions` runs on every start (and so after restoring an older
   backup): one `backfill` addition per collection row that has none, with the row's quantity,
-  `added_at` and `acquired_at`, so recap and Wrapped show the same numbers right after the upgrade.
+  `added_at` (else `acquired_at`; rows with neither are skipped) and `acquired_at`, so recap and Wrapped show the same numbers right after the upgrade.
   Past merges are not guessed. It is safe to repeat and also moves the big-pull marker past them.
 - The table is wiped with the collection (`WIPE_TABLES`), deleted with an account, and part of the
   `collection` backup group.
