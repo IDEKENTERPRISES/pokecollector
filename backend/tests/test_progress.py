@@ -17,6 +17,7 @@ try:
         BinderCard,
         BinderSlot,
         Card,
+        CollectionAddition,
         CollectionItem,
         ProgressState,
         Set,
@@ -73,8 +74,16 @@ class ProgressTestBase(unittest.TestCase):
 
     def own(self, card_id, user=None, **extra):
         user = user or self.user
-        item = CollectionItem(card_id=f"{card_id}_en", user_id=user.id, quantity=1, variant="Normal", lang="en", **extra)
+        quantity = extra.pop("quantity", 1)
+        item = CollectionItem(card_id=f"{card_id}_en", user_id=user.id, quantity=quantity, variant="Normal", lang="en", **extra)
         self.db.add(item)
+        self.db.flush()
+        # Stands in for the write path: each row comes with its dated addition.
+        self.db.add(CollectionAddition(
+            user_id=user.id, collection_item_id=item.id, card_id=item.card_id, variant="Normal", lang="en",
+            quantity=quantity, added_at=item.added_at or datetime.datetime.utcnow(), acquired_at=item.acquired_at,
+            source="add",
+        ))
         self.db.commit()
         return item
 
@@ -105,7 +114,7 @@ class EvaluatorTests(ProgressTestBase):
         self.assertEqual(self.events(), [])
         state = self.db.get(ProgressState, self.user.id)
         self.assertEqual(state.completed_sets, ["tst_en"])
-        self.assertGreater(state.last_seen_collection_id, 0)
+        self.assertGreater(state.last_seen_addition_id, 0)
         self.assertIsNotNone(state.evaluated_at)
         self.assertIsNone(state.dirty_at)
 
@@ -172,7 +181,7 @@ class EvaluatorTests(ProgressTestBase):
         self.assertEqual(events[0].payload["card_id"], "big-001_en")
         self.assertNotIn(str(cheap.id), [e.subject_key for e in events])
         self.assertNotIn(str(old.id), [e.subject_key for e in events])
-        self.assertEqual(self.db.get(ProgressState, self.user.id).last_seen_collection_id, old.id)
+        self.assertEqual(self.db.get(ProgressState, self.user.id).last_seen_addition_id, old.id)
 
     def test_a_custom_card_never_creates_a_big_pull(self):
         self.own("tst-001")
@@ -223,7 +232,7 @@ class EvaluatorTests(ProgressTestBase):
             self.assertTrue(evaluate_user(self.db, self.user.id))
         self.assertEqual(self.events("big_pull"), [])
         state = self.db.get(ProgressState, self.user.id)
-        self.assertEqual(state.last_seen_collection_id, unpriced.id)
+        self.assertEqual(state.last_seen_addition_id, unpriced.id)
         self.assertIsNone(state.dirty_at)
 
     def test_dirty_mark_committed_mid_evaluation_survives(self):

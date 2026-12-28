@@ -66,6 +66,7 @@ WIPE_TABLES = frozenset({
     "idempotency_keys",
     "collection",
     "collection_card_photos",
+    "collection_additions",  # the dated record of collection additions; goes with the collection
     "collection_printing_detail_tags",
     "wishlist",
     "binders",

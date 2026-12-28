@@ -51,6 +51,7 @@ _restore_state: dict = dict(_IDLE_RESTORE_STATE)
 BACKUP_GROUPS = {
     "collection": [
         "collection",
+        "collection_additions",
         "wishlist",
         "binders",
         "binder_cards",

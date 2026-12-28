@@ -499,6 +499,7 @@ def resolve_and_add_scan_job_item(
         current_user,
         collection_data,
         ensure_catalogue_card=False,
+        source="scan",
     )
     relative_path = item.image_path
     had_matches = bool(item.matches)

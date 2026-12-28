@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from models import (
     Card,
+    CollectionAddition,
     CollectionItem,
     ProgressState,
     Set,
@@ -181,29 +182,36 @@ def _evaluate_sets(db: Session, user_id: int, state: ProgressState, first: bool,
 def _evaluate_big_pulls(
     db: Session, user_id: int, state: ProgressState, price_field: str, first: bool, now
 ) -> None:
-    last_seen = state.last_seen_collection_id or 0
-    max_id = db.query(func.max(CollectionItem.id)).filter(CollectionItem.user_id == user_id).scalar() or 0
+    # Reads the dated additions, so a copy merged into an existing row counts too. Rows made by the
+    # upgrade backfill are history, never news. The marker only moves forward.
+    last_seen = state.last_seen_addition_id or 0
+    max_id = db.query(func.max(CollectionAddition.id)).filter(CollectionAddition.user_id == user_id).scalar() or 0
     if not first:
         cutoff = now - BIG_PULL_MAX_AGE
-        rows = db.query(CollectionItem, Card).join(Card, CollectionItem.card_id == Card.id).filter(
-            CollectionItem.user_id == user_id,
-            CollectionItem.id > last_seen,
+        rows = db.query(CollectionAddition, Card).join(Card, CollectionAddition.card_id == Card.id).filter(
+            CollectionAddition.user_id == user_id,
+            CollectionAddition.id > last_seen,
+            CollectionAddition.source != "backfill",
             Card.is_custom == False,  # noqa: E712  (custom cards are private, so never a feed event)
-        ).order_by(CollectionItem.id.asc()).all()
-        for item, card in rows:
-            if item.added_at is not None and item.added_at < cutoff:
+        ).order_by(CollectionAddition.id.asc()).all()
+        for addition, card in rows:
+            if addition.added_at is not None and addition.added_at < cutoff:
                 continue
-            price = effective_market_price(card, item.variant, price_field)
+            price = effective_market_price(card, addition.variant, price_field)
             if price is None or price < BIG_PULL_EUR:
                 continue
+            # At most one big pull per collection row per day, so tapping the quantity up and down
+            # cannot flood the feed. A row that has since gone is keyed by the addition itself.
+            subject = str(addition.collection_item_id) if addition.collection_item_id else f"a{addition.id}"
+            day = (addition.added_at or now).date().isoformat()
             record_event(
                 db, user_id, EVENT_BIG_PULL,
-                dedupe_key=f"{EVENT_BIG_PULL}:{item.id}",
-                subject_key=str(item.id),
-                payload={"card_id": card.id, "name": card.name, "variant": item.variant},
+                dedupe_key=f"{EVENT_BIG_PULL}:{subject}:{day}",
+                subject_key=subject,
+                payload={"card_id": card.id, "name": card.name, "variant": addition.variant},
                 occurred_at=now,
             )
-    state.last_seen_collection_id = max(last_seen, max_id)
+    state.last_seen_addition_id = max(last_seen, max_id)
 
 
 def _evaluate_daily(db: Session, user_id: int) -> None:
@@ -265,7 +273,8 @@ def evaluate_user(db: Session, user_id: int) -> bool:
             return False
         if state is None:
             state = ProgressState(
-                user_id=user_id, completed_sets=[], last_seen_collection_id=0, state_version=1
+                user_id=user_id, completed_sets=[], last_seen_collection_id=0, last_seen_addition_id=0,
+                state_version=1,
             )
             db.add(state)
         known_version = state.state_version or 1

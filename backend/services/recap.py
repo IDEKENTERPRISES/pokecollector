@@ -17,14 +17,15 @@ from collections import Counter, defaultdict
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session
 
 from models import (
-    Card, CollectionItem, PortfolioSnapshot, ProductPurchase, Set as CardSet, Trade, UserAchievement,
+    Card, CollectionAddition, CollectionItem, PortfolioSnapshot, ProductPurchase, Set as CardSet, Trade, UserAchievement,
     UserDailyActivity, UserEvent, UserXpLedger,
 )
 from services.card_values import effective_market_price
 from services.card_visibility import visible_any_card_filter
+from services.collection_additions import additions_in_period
 from services.delights import DNA_TYPES, _TYPE_ALIASES
 from services.digital_sets import digital_sets_enabled
 from services.money import stored_money
@@ -60,8 +61,8 @@ def _local_date(stamp: datetime.datetime, zone: ZoneInfo) -> datetime.date:
     return stamp.replace(tzinfo=datetime.timezone.utc).astimezone(zone).date()
 
 
-def _acquired(item: CollectionItem):
-    return item.acquired_at or item.added_at
+def _acquired(addition: CollectionAddition):
+    return addition.acquired_at or addition.added_at
 
 
 def _price_field(db: Session, user_id: int) -> str:
@@ -180,28 +181,23 @@ def weekly_recap(db: Session, user_id: int, now: datetime.datetime | None = None
     end = _local_midnight(sunday + datetime.timedelta(days=1), zone)
     field = _price_field(db, user_id)
 
-    items = (
-        db.query(CollectionItem).join(Card, Card.id == CollectionItem.card_id)
-        .options(joinedload(CollectionItem.card))
-        .filter(CollectionItem.user_id == user_id, visible_any_card_filter(db, user_id, "all"))
-        .all()
-    )
+    # Every copy added in the week, whether it made a new row or merged into one, and whether or not
+    # it is still in the collection (docs/BACKEND.md, collection_additions).
+    rows = additions_in_period(db, user_id, start, end, visible_any_card_filter(db, user_id, "all"))
     added = 0
     best = None
-    for item in items:
-        stamp = _acquired(item)
-        if stamp is None or item.card is None or not (start <= stamp < end):
-            continue
-        added += int(item.quantity or 1)
-        price = float(effective_market_price(item.card, item.variant, field) or 0)
-        if best is None or (price, -item.id) > (best[0], -best[1].id):
-            best = (price, item)
+    for addition, card in rows:
+        added += int(addition.quantity or 1)
+        price = float(effective_market_price(card, addition.variant, field) or 0)
+        if best is None or (price, -addition.id) > (best[0], -best[1].id):
+            best = (price, addition, card)
     best_pull = None
     if best is not None:
-        price, item = best
+        price, addition, card = best
         best_pull = {
-            "item_id": item.id, "card_id": item.card.id, "name": item.card.name,
-            "variant": item.variant, "image": _image(item.card.id), "price": round(price, 2),
+            # Null when the row has since been sold, traded or removed.
+            "item_id": addition.collection_item_id, "card_id": card.id, "name": card.name,
+            "variant": addition.variant, "image": _image(card.id), "price": round(price, 2),
         }
 
     last_day = min(sunday, daily.local_today(zone, now))
@@ -311,24 +307,15 @@ def wrapped(db: Session, user_id: int, year: int, today: datetime.date | None = 
     end_utc = _local_midnight(year_end + datetime.timedelta(days=1), zone)
     field = _price_field(db, user_id)
 
-    all_items = (
-        db.query(CollectionItem).join(Card, Card.id == CollectionItem.card_id)
-        .options(joinedload(CollectionItem.card).joinedload(Card.set_ref))
-        .filter(CollectionItem.user_id == user_id, visible_any_card_filter(db, user_id, "all"))
-        .all()
-    )
+    visible = visible_any_card_filter(db, user_id, "all")
     items = []
-    earliest_added = None
-    for item in all_items:
-        stamp = _acquired(item)
-        if stamp is None or item.card is None:
-            continue
-        if item.added_at and (earliest_added is None or item.added_at < earliest_added):
-            earliest_added = item.added_at
-        if start_utc <= stamp < end_utc:
-            items.append((item, _local_date(stamp, zone)))
+    for addition, card in additions_in_period(db, user_id, start_utc, end_utc, visible):
+        items.append(((addition, card), _local_date(_acquired(addition), zone)))
+    earliest_added = db.query(func.min(CollectionAddition.added_at)).join(
+        Card, Card.id == CollectionAddition.card_id
+    ).filter(CollectionAddition.user_id == user_id, visible).scalar()
 
-    total = sum(int(i.quantity or 1) for i, _ in items)
+    total = sum(int(a.quantity or 1) for (a, _c), _ in items)
     months: Counter = Counter()
     types: Counter = Counter()
     artists: Counter = Counter()
@@ -337,8 +324,8 @@ def wrapped(db: Session, user_id: int, year: int, today: datetime.date | None = 
     sets_touched = set()
     best = None
     first = None
-    for item, day in items:
-        card, qty = item.card, int(item.quantity or 1)
+    for (item, card), day in items:
+        qty = int(item.quantity or 1)
         months[day.month] += qty
         sets_touched.add((card.set_id, card.lang))
         for raw in (card.types or [])[:1]:
@@ -351,17 +338,19 @@ def wrapped(db: Session, user_id: int, year: int, today: datetime.date | None = 
                 dex[dex_id] += qty
                 dex_names[dex_id][card.name] += qty
         stamp = _acquired(item)
-        if first is None or (stamp, item.id) < (_acquired(first), first.id):
-            first = item
+        if first is None or (stamp, item.id) < (_acquired(first[0]), first[0].id):
+            first = (item, card)
         price = float(effective_market_price(card, item.variant, field) or 0)
-        if best is None or (price, -item.id) > (best[0], -best[1].id):
-            best = (price, item)
+        if best is None or (price, -item.id) > (best[0], -best[1][0].id):
+            best = (price, (item, card))
 
-    def card_ref(item, price=None):
-        set_row = item.card.set_ref
-        ref = {"item_id": item.id, "card_id": item.card.id, "name": item.card.name,
-               "variant": item.variant, "image": _image(item.card.id),
-               "set_name": set_row.name if set_row else None, "number": item.card.number or None,
+    def card_ref(pair, price=None):
+        item, card = pair
+        set_row = card.set_ref
+        # item_id is null when the copy has since left the collection (sold, traded, removed).
+        ref = {"item_id": item.collection_item_id, "card_id": card.id, "name": card.name,
+               "variant": item.variant, "image": _image(card.id),
+               "set_name": set_row.name if set_row else None, "number": card.number or None,
                "acquired_on": _local_date(_acquired(item), zone).isoformat()}
         if price is not None:
             ref["price"] = round(price, 2)
@@ -442,7 +431,7 @@ def wrapped(db: Session, user_id: int, year: int, today: datetime.date | None = 
         "partial_history": bool(history_starts and history_starts > year_start),
         "totals": {
             "cards": total,
-            "unique_cards": len({i.card_id for i, _ in items}),
+            "unique_cards": len({a.card_id for (a, _c), _ in items}),
             "sets_touched": len(sets_touched),
             "sets_completed": sets_completed,
         },

@@ -7,10 +7,11 @@ from sqlalchemy.dialects.postgresql import JSONB
 from typing import Optional, List
 from api.auth import get_current_user
 from database import get_db
-from models import Binder, BinderCard, Card, Set, PriceHistory, CustomCardMatch, CollectionCardPhoto, CollectionItem, WishlistItem, User, ImageCache, ProductCard, ProductLedgerEntry, TradeItem
+from models import Binder, BinderCard, Card, Set, PriceHistory, CustomCardMatch, CollectionAddition, CollectionCardPhoto, CollectionItem, WishlistItem, User, ImageCache, ProductCard, ProductLedgerEntry, TradeItem
 from schemas import CardBase, CardWithSet, PriceHistoryResponse, CardCustomCreate, CustomCardUpdate, CardCustomImageUpdate
 from services.binder_allocations import lock_user_card_allocations
 from services.binder_slots import delete_slots_for_entries
+from services.collection_additions import move_additions_between_rows
 from services import pokemon_api
 from services.card_fallbacks import (
     apply_cross_language_fallbacks,
@@ -550,6 +551,7 @@ def delete_custom_card(
         # Binder entries and slots first: they reference the collection rows deleted below.
         delete_slots_for_entries(db, db.query(BinderCard).filter(BinderCard.card_id == card_id))
         db.query(BinderCard).filter(BinderCard.card_id == card_id).delete(synchronize_session=False)
+        db.query(CollectionAddition).filter(CollectionAddition.card_id == card_id).delete(synchronize_session=False)
         db.query(CollectionItem).filter(CollectionItem.card_id == card_id).delete(synchronize_session=False)
         db.query(WishlistItem).filter(WishlistItem.card_id == card_id).delete(synchronize_session=False)
         db.query(PriceHistory).filter(PriceHistory.card_id == card_id).delete(synchronize_session=False)
@@ -1014,11 +1016,18 @@ def migrate_custom_card(
                 existing_item.quantity = (existing_item.quantity or 0) + (item.quantity or 0)
                 if existing_item.purchase_price is None:
                     existing_item.purchase_price = item.purchase_price
+                # Merging rows adds no copies: the additions follow the surviving row.
+                move_additions_between_rows(db, item.id, existing_item)
                 db.delete(item)
             else:
                 item.card_id = composite_api_card_id
                 item.lang = custom_lang
         db.flush()
+    # The dated additions move to the catalogue card before the custom card is deleted.
+    db.query(CollectionAddition).filter(CollectionAddition.card_id == custom_card_id).update(
+        {"card_id": composite_api_card_id, "lang": custom_lang}, synchronize_session=False
+    )
+    db.flush()
 
     # 3. Re-assign wishlist items, preserving the per-user uniqueness model.
     custom_wishlist_items = db.query(WishlistItem).filter(

@@ -266,6 +266,38 @@ responses.
 - `printing_detail_tags` adds reusable owner-scoped descriptors without expanding
   the fixed physical-variant enum
 
+### `CollectionAddition`
+
+A dated record of every card addition, in `collection_additions`. A collection row only knows its
+current quantity, so copies merged into an existing row, or sold or traded later, would be missing
+or misdated in the weekly recap and Wrapped. They read this table instead, as do the add-a-card
+quest and big pulls. All reads and writes go through `services/collection_additions.py`, in the same
+transaction as the quantity change and after `lock_user_card_allocations`.
+
+- Columns: `user_id` (deleted with the user), `collection_item_id` (NULL once the row is gone),
+  `card_id` (deleted with the card), `variant`, `lang`, `quantity` (at least 1), `added_at`
+  (naive UTC), `acquired_at` (the owner's own date, nullable), `source` (`add`, `scan`, `csv`,
+  `edit`, `trade`, `backfill`), `trade_id` and `trade_item_id` (plain integers, no foreign keys, so a collection-only restore never depends on trades) for cards received in a trade.
+- An addition is: a manual, bulk, CSV or scanner add (new or merged row), a quantity raised in
+  `PUT /collection/{id}` (the difference), and cards received in a trade or swap. Returning copies
+  when a trade is edited, and merging rows when a custom card is migrated, are not additions.
+- Selling, trading out or swapping away never changes the record. Deleting a row, or lowering its
+  quantity by hand, takes the removed copies off that row's additions, newest first, but only
+  additions made in the last 7 days. Editing a trade adjusts that trade's own additions.
+- `acquired_at` set or cleared on a row applies to its additions; a later merged add starts empty.
+  Variant and language changes follow. Migrating a custom card re-points the additions to the
+  catalogue card before the custom card is deleted.
+- Readers count a copy on `acquired_at or added_at`. `item_id` of `best_pull` and `first_card` in
+  the recap and Wrapped is null when the copy has left the collection.
+- Big pulls go through additions after `progress_state.last_seen_addition_id`, skip `backfill`
+  rows, and record at most one event per collection row per day.
+- `database.backfill_collection_additions` runs on every start (and so after restoring an older
+  backup): one `backfill` addition per collection row that has none, with the row's quantity,
+  `added_at` (else `acquired_at`; rows with neither are skipped) and `acquired_at`, so recap and Wrapped show the same numbers right after the upgrade.
+  Past merges are not guessed. It is safe to repeat and also moves the big-pull marker past them.
+- The table is wiped with the collection (`WIPE_TABLES`), deleted with an account, and part of the
+  `collection` backup group.
+
 ### `CollectionCardPhoto` and `PrintingDetailTag`
 
 - `CollectionCardPhoto` stores one private image per `user_id + card_id`; all
@@ -431,7 +463,7 @@ Supported groups:
 
 Current table mapping:
 
-- `collection`: `collection`, `wishlist`, `binders`, `binder_cards`,
+- `collection`: `collection`, `collection_additions`, `wishlist`, `binders`, `binder_cards`,
   `printing_detail_tags`, `collection_printing_detail_tags`
 - `users`: `users`, `user_settings`, `settings`, `printing_detail_tags`
 - `cards`: `cards`, `sets`, `price_history`, `custom_card_matches`

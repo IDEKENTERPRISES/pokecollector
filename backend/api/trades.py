@@ -20,6 +20,7 @@ from services.binder_allocations import (
     collection_binder_allocation_counts,
     collection_item_allocated_quantity,
 )
+from services.collection_additions import detach_additions, sync_trade_item_additions
 from services.collection_csv import normalize_collection_variant
 from services.money import MAX_MONEY, is_valid_money
 from services.printing_details import normalize_printing_details
@@ -839,6 +840,7 @@ def create_trade_for_user(
             if remaining_quantity > 0:
                 collection_item.quantity = remaining_quantity
             else:
+                detach_additions(db, collection_item.id)
                 db.delete(collection_item)
 
         if incoming_cash > 0:
@@ -900,6 +902,11 @@ def create_trade_for_user(
             )
             trade_item.printing_detail_tags = list(collection_item.printing_detail_tags)
             db.add(trade_item)
+            db.flush()
+            sync_trade_item_additions(
+                db, user_id=current_user.id, trade_id=db_trade.id, trade_item_id=trade_item.id,
+                old_quantity=0, new_quantity=incoming.quantity, item=collection_item,
+            )
 
         db_trade.outgoing_value = round(outgoing_total, 2)
         db_trade.incoming_value = round(incoming_total, 2)
@@ -1297,6 +1304,16 @@ def update_trade(
                     )
                     trade_item.created_collection_item_id = merged.id
 
+            if new_quantity != old_quantity or identity_changed:
+                # This trade's own additions follow the edit, so a trade is never counted twice.
+                holder = next(
+                    (c for c in collection_items if c.id == trade_item.created_collection_item_id), None
+                )
+                sync_trade_item_additions(
+                    db, user_id=current_user.id, trade_id=db_trade.id, trade_item_id=trade_item.id,
+                    old_quantity=old_quantity, new_quantity=new_quantity, item=holder,
+                    variant=new_variant, lang=new_lang,
+                )
             if requested is None:
                 db.delete(trade_item)
                 continue
@@ -1348,9 +1365,15 @@ def update_trade(
             )
             trade_item.printing_detail_tags = list(collection_item.printing_detail_tags)
             db.add(trade_item)
+            db.flush()
+            sync_trade_item_additions(
+                db, user_id=current_user.id, trade_id=db_trade.id, trade_item_id=trade_item.id,
+                old_quantity=0, new_quantity=requested.quantity, item=collection_item,
+            )
 
         for collection_item in collection_items:
             if int(collection_item.quantity or 0) == 0:
+                detach_additions(db, collection_item.id)
                 db.delete(collection_item)
 
         _set_cash_item(db, db_trade, current_user, existing_items, "outgoing", outgoing_cash)
