@@ -466,3 +466,51 @@ class WipeAndAccountTests(AdditionsBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+ADDITIONS_DUMP = r"""SET statement_timeout = 0;
+DROP INDEX IF EXISTS public.ix_collection_additions_user_added;
+ALTER TABLE IF EXISTS ONLY public.collection_additions DROP CONSTRAINT IF EXISTS collection_additions_user_id_fkey;
+DROP TABLE IF EXISTS public.collection_additions;
+CREATE TABLE public.collection_additions (
+    id integer NOT NULL,
+    user_id integer NOT NULL,
+    collection_item_id integer,
+    card_id character varying NOT NULL,
+    variant character varying NOT NULL,
+    lang character varying,
+    quantity integer NOT NULL,
+    added_at timestamp without time zone NOT NULL,
+    acquired_at timestamp without time zone,
+    source character varying(20) NOT NULL,
+    trade_id integer,
+    trade_item_id integer,
+    CONSTRAINT ck_collection_additions_quantity CHECK ((quantity >= 1))
+);
+ALTER TABLE public.collection_additions OWNER TO pokemon;
+ALTER TABLE ONLY public.collection_additions
+    ADD CONSTRAINT collection_additions_pkey PRIMARY KEY (id);
+CREATE INDEX ix_collection_additions_user_added ON public.collection_additions USING btree (user_id, added_at);
+ALTER TABLE ONLY public.collection_additions
+    ADD CONSTRAINT collection_additions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+ALTER TABLE ONLY public.collection_additions
+    ADD CONSTRAINT collection_additions_collection_item_id_fkey FOREIGN KEY (collection_item_id) REFERENCES public.collection(id) ON DELETE SET NULL;
+ALTER TABLE ONLY public.collection_additions
+    ADD CONSTRAINT collection_additions_trade_id_fkey FOREIGN KEY (trade_id) REFERENCES public.trades(id) ON DELETE SET NULL;
+"""
+
+
+@unittest.skipUnless(DEPS_AVAILABLE, "FastAPI/SQLAlchemy are not installed")
+class RestoreGuardTests(unittest.TestCase):
+    def test_a_dump_that_holds_the_table_is_accepted(self):
+        import os
+        import tempfile
+        from services.restore_sql_guard import check_restore_sql
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "dump.sql")
+            with open(path, "w", newline="\n") as handle:
+                handle.write(ADDITIONS_DUMP)
+            summary = check_restore_sql(path)
+        self.assertIn("collection_additions", summary.created_tables)
+        self.assertIn("collection_additions", summary.dropped_tables)
