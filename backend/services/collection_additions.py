@@ -18,7 +18,7 @@ from __future__ import annotations
 import datetime
 
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from models import Card, CollectionAddition, CollectionItem
 
@@ -212,7 +212,9 @@ def additions_in_period(
     visibility_filter=None,
 ) -> list[tuple[CollectionAddition, Card]]:
     """Additions whose counted date falls in [start, end), with their card, oldest first."""
-    query = db.query(CollectionAddition, Card).join(Card, Card.id == CollectionAddition.card_id).filter(
+    query = db.query(CollectionAddition, Card).join(Card, Card.id == CollectionAddition.card_id).options(
+        joinedload(Card.set_ref)
+    ).filter(
         CollectionAddition.user_id == user_id,
         acquired_expr() >= start,
         acquired_expr() < end,

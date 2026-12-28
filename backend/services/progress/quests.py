@@ -68,7 +68,8 @@ def _closest_set_key(db: Session, user_id: int):
 
 def check_quests(db: Session, user_id: int, day: datetime.date, zone: ZoneInfo, activity_data: dict) -> set[str]:
     """Which quests of the catalogue are met on this local day (the caller keeps only the chosen ones)."""
-    from models import Binder, BinderCard, Card, CollectionItem, ScanJobItem, WishlistItem
+    from models import Binder, BinderCard, Card, ScanJobItem, WishlistItem
+    from services.collection_additions import additions_added_between
 
     start, end = day_bounds_utc(day, zone)
     done: set[str] = set()
@@ -85,13 +86,12 @@ def check_quests(db: Session, user_id: int, day: datetime.date, zone: ZoneInfo, 
         done.add("view_pokemon")
     if activity_data.get("wtp"):
         done.add("play_wtp")
-    added = db.query(CollectionItem.card_id).filter(
-        CollectionItem.user_id == user_id, CollectionItem.added_at >= start, CollectionItem.added_at < end,
-    ).all()
+    # Copies added that day, including ones merged into a row that already existed.
+    added = additions_added_between(db, user_id, start, end)
     if added:
         done.add("add_card")
         closest = _closest_set_key(db, user_id)
-        added_ids = [card_id for (card_id,) in added]
+        added_ids = [addition.card_id for addition in added]
         # The closest set is the one still incomplete after today's pulls; a pull that finished a set counts too.
         sets_of_added = {(set_id, lang) for set_id, lang in db.query(Card.set_id, Card.lang).filter(
             Card.id.in_(added_ids))}

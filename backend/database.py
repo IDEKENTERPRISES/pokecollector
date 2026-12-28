@@ -774,6 +774,8 @@ def _run_migrations(conn):
         "UPDATE sets SET new_detected_at = NOW() WHERE is_new AND new_detected_at IS NULL",
         # Placeholder rows once created from the free-text set label of a manual card.
         "DELETE FROM sets WHERE id = tcg_set_id AND name = id AND COALESCE(total, 0) = 0",
+        # Big pulls read collection_additions; the marker is the newest addition already looked at.
+        "ALTER TABLE progress_state ADD COLUMN IF NOT EXISTS last_seen_addition_id INTEGER NOT NULL DEFAULT 0",
     ]
     money_statements = set(money_cleanup_statements())
     for stmt in migrations:
@@ -784,6 +786,42 @@ def _run_migrations(conn):
                 log_money_cleanup(stmt, result.rowcount)
         except Exception:
             conn.rollback()
+
+
+def backfill_collection_additions(target_engine=None) -> int:
+    """Give every collection row without a dated addition one, for its current quantity.
+
+    Runs on every start and after a backup is restored, so it only touches rows that have no
+    addition at all and can be repeated without counting anything twice. The date is the row's own
+    ``added_at`` (and ``acquired_at``): no attempt is made to guess when past merges happened.
+    Recap and Wrapped therefore show the same numbers right after the upgrade.
+
+    The big-pull marker of every trainer moves past the rows written here, so history creates no
+    feed events. Returns the number of additions written.
+    """
+    target_engine = target_engine or engine
+    with target_engine.begin() as conn:
+        result = conn.execute(text(
+            """INSERT INTO collection_additions
+                   (user_id, collection_item_id, card_id, variant, lang, quantity, added_at, acquired_at, source)
+               SELECT c.user_id, c.id, c.card_id, COALESCE(c.variant, 'Normal'), c.lang, c.quantity,
+                      COALESCE(c.added_at, CURRENT_TIMESTAMP), c.acquired_at, 'backfill'
+               FROM collection c
+               WHERE c.user_id IS NOT NULL AND c.card_id IS NOT NULL AND COALESCE(c.quantity, 0) >= 1
+                 AND NOT EXISTS (SELECT 1 FROM collection_additions a WHERE a.collection_item_id = c.id)"""
+        ))
+        written = result.rowcount or 0
+        conn.execute(text(
+            """UPDATE progress_state SET last_seen_addition_id = (
+                   SELECT MAX(a.id) FROM collection_additions a
+                   WHERE a.user_id = progress_state.user_id AND a.source = 'backfill')
+               WHERE COALESCE((SELECT MAX(a.id) FROM collection_additions a
+                               WHERE a.user_id = progress_state.user_id AND a.source = 'backfill'), 0)
+                     > last_seen_addition_id"""
+        ))
+    if written:
+        logger.info("Backfilled %s collection additions", written)
+    return written
 
 
 def harden_collection_variant_constraints(target_engine=None):
@@ -1254,6 +1292,12 @@ def init_db():
         migrate_custom_card_ownership()
     except Exception:
         pass  # Non-blocking
+
+    # One dated addition per collection row that has none (safe to repeat; see the function).
+    try:
+        backfill_collection_additions()
+    except Exception:
+        logger.exception("Collection additions backfill failed")
 
     # Initialize default settings (INSERT IF NOT EXISTS)
     db = SessionLocal()

@@ -497,6 +497,7 @@ def delete_user(
         BinderSlot,
         Card,
         ChallengeProgress,
+        CollectionAddition,
         CollectionCardPhoto,
         CollectionItem,
         CustomCardMatch,
@@ -538,6 +539,7 @@ def delete_user(
     db.query(Binder).filter(Binder.user_id == user_id).delete()
     db.query(ProductLedgerEntry).filter(ProductLedgerEntry.user_id == user_id).delete()
     db.query(ProductCard).filter(ProductCard.user_id == user_id).delete()
+    db.query(CollectionAddition).filter(CollectionAddition.user_id == user_id).delete(synchronize_session=False)
     db.query(CollectionCardPhoto).filter(CollectionCardPhoto.user_id == user_id).delete()
     db.query(CollectionItem).filter(CollectionItem.user_id == user_id).delete()
     db.query(WishlistItem).filter(WishlistItem.user_id == user_id).delete()
